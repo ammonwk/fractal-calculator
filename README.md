@@ -81,6 +81,7 @@ npm run dev
 ```bash
 npm test          # maths, parsing, saved fractals
 npm run verify    # drives the real GPU: samples against exact arithmetic, sliding, dives, the autopilot, heavy formulas
+npm run verify:ui # uses the whole interface in Chrome, against a made-up server
 ```
 
 `verify` needs Chrome installed.

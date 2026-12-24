@@ -271,12 +271,15 @@ function FractalEditor({ fractal, loading, problem, onRandom }) {
         const press = (e) => {
             const el = document.activeElement, act = keys.current[e.key.toLowerCase()];
             if (!act || e.repeat || e.ctrlKey || e.metaKey || e.altKey || document.querySelector('dialog[open]')) return;
-            if (e.key !== 'Escape' && el && (el.isContentEditable || el.matches('textarea, select, input:not([type=range]):not([type=radio])') || (e.key === ' ' && el.matches('button, input, a')))) return;
+            if (e.key !== 'Escape' && el && (el.isContentEditable || el.matches('textarea, select, input:not([type=range]):not([type=radio])') || (e.key === ' ' && el.matches('button, a')))) return;
             e.preventDefault();
             act();
         };
+        // What was clicked shouldn't keep the keyboard, or the space bar would press it again. (A click by keyboard has no detail.)
+        const clicked = (e) => { if (e.detail && document.activeElement?.matches('button, input[type=radio]')) document.activeElement.blur(); };
         window.addEventListener('keydown', press);
-        return () => window.removeEventListener('keydown', press);
+        window.addEventListener('click', clicked);
+        return () => { window.removeEventListener('keydown', press); window.removeEventListener('click', clicked); };
     }, []);
 
     const beside = open && !sheet && !bare;
