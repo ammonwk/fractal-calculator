@@ -44,8 +44,8 @@ window.interesting = (reach = 0.3, seed = 1) => {
   }
   all.sort((a, b) => a.n - b.n); return all[Math.floor(all.length * (window.quantile ?? 0.75) + all.length * 0.2 * rnd())];
 };
-window.hasLevel = (L) => { const e = engine, l = e.levels.get(L); if (!l || e.next || !e.scene) return false; const g = e.range(l); for (let y = g.y0; y <= g.y1; y++) for (let x = g.x0; x <= g.x1; x++) { const q = l.tiles.get(x * 67108864 + y); if (!q || (q.slot < 0 && !q.skip)) return false; } return true; };
-window.clear = async () => { const t = performance.now(); for (;;) { await new Promise((r) => requestAnimationFrame(r)); if (window.failed) throw new Error(failed); if (hasLevel(engine.L)) return performance.now() - t; } };
+window.hasLevel = (L) => { const e = engine, l = e.levels.get(L); if (!l || e.next || !e.scene) return false; if (!e.near(l)) return false; const g = e.range(l); for (let y = g.y0; y <= g.y1; y++) for (let x = g.x0; x <= g.x1; x++) { const q = l.tiles.get(x * 67108864 + y); if (!q || (q.slot < 0 && !q.skip)) return false; } return true; };
+window.clear = async () => { const t = performance.now(); await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); for (;;) { await new Promise((r) => requestAnimationFrame(r)); if (window.failed) throw new Error(failed); if (hasLevel(engine.L)) return performance.now() - t; } };
 window.dive = async (to, step = 5, seed = 1, log) => {
   while (engine.view.zoom < to) {
     await clear(); const b = interesting(0.3, seed++); if (!b) break;

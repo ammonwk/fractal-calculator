@@ -5,7 +5,7 @@
 // hundred or so they are compressed logarithmically.
 import { HEAD, STATUS } from './shaders.js';
 
-export const SCHEMES = ['Rainbow', 'Snowflake', 'Watercolors', 'Twinkling Stars', 'Psychedelics', 'Fire and Embers', 'Ocean Waves', 'Aurora Borealis', 'The Matrix'];
+export const SCHEMES = ['Rainbow', 'Snowflake', 'Watercolors', 'Twinkling Stars', 'Psychedelics', 'Fire and Embers', 'Ocean Waves', 'Aurora Borealis', 'The Matrix', 'Midnight Gold', 'Ember and Ice', 'Orchid', 'Sea Glass', 'Ink'];
 export const ANIMATED = new Set(['Twinkling Stars', 'Psychedelics', 'Fire and Embers', 'Ocean Waves', 'Aurora Borealis', 'The Matrix']);
 
 export const SHADE_VERTEX = `${HEAD}
@@ -25,6 +25,16 @@ layout(location = 0) out vec4 o_color;
 const float TAU = 6.283185307;
 
 vec3 linear(vec3 c) { c = clamp(c, 0.0, 1.0); return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c)); }
+
+// Eight colours around a loop, blended smoothly.
+vec3 ring(vec3 k[8], float x) {
+  float f = fract(x) * 8.0;
+  int i = int(f);
+  float t = f - float(i);
+  t = t * t * (3.0 - 2.0 * t);
+  return mix(k[i], k[(i + 1) & 7], t);
+}
+#define C(r, g, b) (vec3(r, g, b) / 255.0)
 
 vec3 scheme(float x) {
   float t = u_time;
@@ -53,6 +63,12 @@ vec3 scheme(float x) {
     vec3 c = vec3(0.4 + 0.6 * h * (0.5 + 0.5 * cos(x * 1.5 + t * 0.5)), 0.7 + 0.3 * h * (0.5 + 0.5 * sin(x * 1.2 - t * 0.6)), 0.9 + 0.1 * h);
     return mix(vec3(0.0, 0.0, 0.1) + 0.01 * sin(t * 0.1 + x * 0.05), c * smoothstep(0.5, 1.1, abs(sin(t * 0.75 + x * 0.12))) * 0.85, smoothstep(0.8, 2.4, x));
   }
+  float loop = x / 62.0;
+  if (u_scheme == 9) return ring(vec3[8](C(24, 40, 92), C(34, 88, 160), C(104, 176, 220), C(224, 238, 240), C(252, 222, 150), C(236, 158, 62), C(158, 84, 48), C(64, 44, 84)), loop + 0.06);
+  if (u_scheme == 10) return ring(vec3[8](C(72, 20, 44), C(158, 32, 40), C(236, 94, 40), C(254, 194, 98), C(250, 244, 226), C(150, 210, 230), C(58, 130, 188), C(44, 58, 118)), loop + 0.1);
+  if (u_scheme == 11) return ring(vec3[8](C(66, 34, 104), C(128, 46, 140), C(206, 82, 160), C(248, 150, 170), C(255, 224, 206), C(214, 186, 236), C(138, 124, 212), C(82, 66, 158)), loop + 0.08);
+  if (u_scheme == 12) return ring(vec3[8](C(14, 70, 88), C(22, 118, 126), C(70, 178, 160), C(172, 226, 190), C(250, 248, 224), C(240, 196, 152), C(184, 118, 114), C(72, 76, 112)), loop + 0.08);
+  if (u_scheme == 13) return mix(C(246, 242, 232), C(34, 38, 52), 0.5 - 0.5 * cos(TAU * loop * 0.7)) * mix(vec3(1.0), C(250, 244, 236), 0.5);
   float g = step(0.5, abs(sin(t * 3.0 + x * 5.0))) * step(0.9, fract(sin(floor(x * 4.0) * 100.0 + floor(t * 8.0) * 30.0) * 43758.5453));
   return mix(vec3(0.0), vec3(0.0, 0.1 + 0.9 * g, 0.0), smoothstep(0.8, 2.4, x));
 }
@@ -77,7 +93,7 @@ void main() {
     c *= 1.0 - 0.92 * exp(-1.6 * dist);
     float light = cos(angle - 2.35), tilt = u_relief * smoothstep(0.0, 1.0, dist) * smoothstep(0.0004, 0.006, slope);
     c *= 1.0 + 0.5 * tilt * light;
-    c += 0.06 * tilt * pow(max(light, 0.0), 8.0);
+    c += (0.01 + 0.12 * dot(c, vec3(0.3, 0.6, 0.1))) * tilt * pow(max(light, 0.0), 8.0);
   }
   o_color = vec4(sqrt(clamp(c, 0.0, 1.0)), 1.0);     // square root of linear light spends the 10 bits where eyes notice
 }`;

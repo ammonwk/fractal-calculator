@@ -133,9 +133,12 @@ export class Gestures {
         }
         if (this.drive && this.pointers.size === 0) {
             // never outrun the picture: ease off while it's still catching up
-            const lag = Math.max(0, (engine.blur || 0) - 1.2), pace = 1 / (1 + 1.5 * lag * lag);
+            const lag = Math.max(0, (engine.blur || 0) - 0.7), pace = 1 / (1 + 2.5 * lag * lag);
             this.pace = (this.pace ?? 1) + (pace - (this.pace ?? 1)) * (1 - Math.exp(-dt / 250));
-            const at = this.cursor || this.steer(dt), part = (this.drive * this.pace * dt) / 1000;
+            const at = this.cursor || this.steer(dt);
+            // if it ever strays into empty space, back out until there's something to aim for again
+            const lost = !this.cursor && this.drive > 0 && (this.lost = this.aim.empty > 700 || (this.lost && this.aim.empty > 0));
+            const part = ((lost ? -1.5 : this.drive * this.pace) * dt) / 1000;
             this.applyZoom(part, at);
             this.anchor = at;
             zoomed += part;
@@ -191,13 +194,16 @@ export class Gestures {
      */
     steer(dt) {
         const { engine } = this, { view } = engine;
-        const aim = this.aim ||= { at: [0, 0], goal: null, next: 0 };
+        const aim = this.aim ||= { at: [0, 0], goal: null, next: 0, empty: 0 };
         if (engine.found) { aim.goal = engine.found; engine.found = null; }
         aim.next -= dt;
         if (aim.next <= 0 && this.drive > 0) {
             engine.seek(aim.goal ? engine.carry(aim.goal) : [0, 0]);
             aim.next = 600 / Math.max(0.5, this.drive);
+            aim.barren = engine.barren;
+            if (aim.barren) aim.goal = null; else aim.empty = 0;
         }
+        if (aim.barren) aim.empty += dt;
         const goal = this.drive > 0 && aim.goal ? engine.carry(aim.goal) : [0, 0];
         // glide the anchor onto the goal, and the goal towards the middle of the screen
         const turn = 1 - Math.exp(-dt / 260), centre = 1 - Math.exp((-dt / 900) * Math.max(0.4, Math.abs(this.drive)));
