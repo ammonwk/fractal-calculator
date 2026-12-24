@@ -1,0 +1,68 @@
+<!DOCTYPE html><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#000}canvas{width:100vw;height:100vh;display:block}</style><canvas id="c"></canvas>
+<script type="module">
+import { Engine } from '/src/engine/engine.js';
+import { tokenize } from '/src/components/EquationParser/tokenizing.jsx';
+import { parse } from '/src/components/EquationParser/parsing.jsx';
+window.make = (o = {}) => {
+  const e = window.engine = new Engine(document.getElementById('c'), { onError: (x) => { window.failed = String(x.stack || x); } });
+  window.formula = (tex, params = {}, more = {}) => e.setFormula({ ast: (window.asts ||= {})[tex] ||= parse(tokenize(tex, Object.keys(params))), params, julia: false, iterations: 800, cutoff: 100, ...more });
+  window.idle = () => new Promise((r) => { const t0 = performance.now(); let n = 0; const f = () => { if (!e.raf && !e.next) { if (++n > 3) return r(performance.now() - t0); } else n = 0; setTimeout(f, 5); }; f(); });
+};
+// raw samples of a finished tile: Uint32 pairs, 130 x 130
+window.readTile = (t) => {
+  const gl = engine.gl, s = engine.slotAt(t.slot), a = new Uint32Array(130 * 130 * 2);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, engine.valueFbo[s.layer]);
+  gl.readPixels(s.x, s.y, 130, 130, gl.RG_INTEGER, gl.UNSIGNED_INT, a);
+  return a;
+};
+window.visible = () => { const l = engine.level(engine.L), g = engine.range(l), out = []; for (let y = g.y0; y <= g.y1; y++) for (let x = g.x0; x <= g.x1; x++) { const t = l.tiles.get(x * 67108864 + y); if (t && t.slot >= 0) out.push(t); } return { l, g, out }; };
+window.randomSamples = (count, seed = 1) => {
+  const { l, out } = visible(), res = []; let r = seed; const rnd = () => (r = (r * 48271) % 2147483647) / 2147483647;
+  const cache = new Map();
+  for (let i = 0; i < count; i++) {
+    const t = out[Math.floor(rnd() * out.length)]; if (!cache.has(t)) cache.set(t, readTile(t));
+    const a = cache.get(t), ix = Math.floor(rnd() * 128), iy = Math.floor(rnd() * 128), k = 2 * ((iy + 1) * 130 + ix + 1);
+    const at = (o, v, j) => (((o + BigInt(v)) * 128n + BigInt(j)) * 2n + 1n).toString();
+    res.push({ x: at(l.ox, t.x, ix), y: at(l.oy, t.y, iy), P: l.L + 1, n: a[k] & 0x0fffffff, status: a[k] >>> 28, part: (a[k + 1] & 1023) / 1024 });
+  }
+  return res;
+};
+// somewhere worth going: an escaped sample near the centre with one of the higher counts
+window.interesting = (reach = 0.3, seed = 1) => {
+  const { l, g, out } = visible(); const all = []; let r = seed; const rnd = () => (r = (r * 48271) % 2147483647) / 2147483647;
+  for (const t of out) {
+    const a = readTile(t);
+    for (let iy = 0; iy < 128; iy++) for (let ix = 0; ix < 128; ix++) {
+      const k = 2 * ((iy + 1) * 130 + ix + 1); if ((a[k] >>> 28) !== 1) continue;
+      const px = (t.x * 128 + ix + 0.5 - g.cx) / g.r, py = (t.y * 128 + iy + 0.5 - g.cy) / g.r;
+      if (Math.hypot(px, py) > reach * engine.view.height) continue;
+      const lm = (a[k + 1] >>> 10) & 2047, slope = lm ? 2 ** (lm / 48 - 14) : 0;
+      if (slope > 0.25 && rnd() < 0.3) all.push({ n: a[k] & 0x0fffffff, px, py });
+    }
+  }
+  all.sort((a, b) => a.n - b.n); return all[Math.floor(all.length * (window.quantile ?? 0.75) + all.length * 0.2 * rnd())];
+};
+window.hasLevel = (L) => { const e = engine, l = e.levels.get(L); if (!l || e.next || !e.scene) return false; const g = e.range(l); for (let y = g.y0; y <= g.y1; y++) for (let x = g.x0; x <= g.x1; x++) { const q = l.tiles.get(x * 67108864 + y); if (!q || (q.slot < 0 && !q.skip)) return false; } return true; };
+window.clear = async () => { const t = performance.now(); for (;;) { await new Promise((r) => requestAnimationFrame(r)); if (window.failed) throw new Error(failed); if (hasLevel(engine.L)) return performance.now() - t; } };
+window.dive = async (to, step = 5, seed = 1, log) => {
+  while (engine.view.zoom < to) {
+    await clear(); const b = interesting(0.3, seed++); if (!b) break;
+    engine.view.pan(-b.px, b.py); const d = Math.min(step, to - engine.view.zoom); engine.view.zoomAt(0, 0, d); engine.wake();
+    log?.push([engine.view.zoom, engine.info().orbit?.length]);
+  }
+  await idle(); return engine.view.toStrings();
+};
+// milliseconds until the view is covered roughly, covered sharply, and completely finished
+window.timeline = async () => {
+  const e = engine, t0 = performance.now(), out = {}; const done = idle();
+  let frames = [], last = t0; let stop = false;
+  const watch = () => { const t = performance.now(); frames.push(t - last); last = t; if (!stop) requestAnimationFrame(watch);
+    if (e.scene && !e.next && e.L !== undefined) { const has = (L) => { const l = e.levels.get(L); if (!l) return false; const g = e.range(l); for (let y = g.y0; y <= g.y1; y++) for (let x = g.x0; x <= g.x1; x++) { const q = l.tiles.get(x * 67108864 + y); if (!q || (q.slot < 0 && !q.skip)) return false; } return true; };
+      if (!out.clear && has(e.range(e.level(e.L)).r > 1.5 ? e.L - 1 : e.L)) out.clear = Math.round(t - t0);
+      if (!out.rough && has(e.L - (e.range(e.level(e.L)).r > 1.5 ? 3 : 2))) out.rough = Math.round(t - t0); if (!out.sharp && has(e.L)) out.sharp = Math.round(t - t0); } };
+  requestAnimationFrame(watch); await done; stop = true; out.done = Math.round(performance.now() - t0); frames.sort((a, b) => a - b);
+  out.frames = frames.length; out.p50 = +frames[frames.length >> 1].toFixed(1); out.p95 = +frames[Math.floor(frames.length * 0.95)].toFixed(1); out.max = +frames[frames.length - 1].toFixed(1); return out;
+};
+window.loaded = true;
+if (location.search === "?auto") { make(); formula("z^2+c"); engine.setView("-0.64581435555010103", "-0.4338953097758349", 30); }
+</script>
