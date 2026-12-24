@@ -11,6 +11,8 @@ const SLOWEST = { direct: 60, delta: 25, live: 60 };
 const FIRST_GRANT = { direct: 4000, delta: 1500, live: 300 }; // units per frame for a formula never seen before
 const AT_REST = 26; // ms of work per frame while nothing on screen is moving
 const AGES = 150; // ms after which work that isn't back means the GPU is in trouble
+const STUCK = 250; // ms after which nothing more is sent until it is
+const REMEMBERED = 24; // latest frames' work to be able to tell about
 
 const clamp = (v, low, high) => Math.max(low, Math.min(high, v));
 
@@ -35,6 +37,7 @@ export class Pace {
         this.steady = false; // whether frames are following each other
 
         this.timer = gl.getExtension('EXT_disjoint_timer_query_webgl2');
+        this.done = []; // the latest frames' work: [kinds, units, ms it took]
         this.queries = []; // timed work that isn't back yet
         // where there is no timer:
         this.untimed = {}; // units handed out this frame
@@ -51,6 +54,14 @@ export class Pace {
     start() {
         this.last = performance.now();
         this.steady = false;
+    }
+
+    /** What was under way before a long break says nothing any more. */
+    forget() {
+        const { gl, queries, fences } = this;
+        queries.forEach(({ query }) => gl.deleteQuery(query));
+        fences.forEach(({ sync }) => gl.deleteSync(sync));
+        Object.assign(this, { queries: [], fences: [], untimed: {}, handed: null });
     }
 
     /** A frame has come. Returns the ms since the last one. `moving` tells whether the picture was in motion. */
@@ -84,6 +95,7 @@ export class Pace {
         return (
             queries.length >= 3 ||
             fences.length >= 5 ||
+            (fences.length > 0 && this.last - fences[0].sent > STUCK) ||
             (fences.length > 1 && fences.reduce((ms, f) => ms + f.expected, 0) > 1.5 * AT_REST)
         );
     }
@@ -105,7 +117,7 @@ export class Pace {
         );
     }
 
-    /** How many steps in all a live picture can afford, as it has to be drawn in one go. */
+    /** How many units' worth of steps a live picture can afford, as it has to be drawn in one go. */
     liveBudget(scene) {
         return (
             Math.min(this.rates.live * this.interval * 0.7 * this.share, this.grant('live', scene)) /
@@ -141,6 +153,24 @@ export class Pace {
         this.scale(Object.keys(this.rates), 1 / 6);
         this.granted.clear();
         this.remember();
+    }
+
+    record(kinds, units, ms) {
+        this.done.push([kinds, Math.round(units), Math.round(ms)]);
+        if (this.done.length > REMEMBERED) this.done.shift();
+    }
+
+    describe() {
+        const { rates, granted, share, interval, timer, done, fences, last } = this;
+        return {
+            rates,
+            granted: [...granted].slice(-4),
+            share,
+            interval,
+            timed: !!timer,
+            done,
+            underway: fences.map((f) => [f.kinds.join(), Math.round(f.expected), Math.round(last - f.sent)]),
+        };
     }
 
     remember() {
@@ -180,6 +210,7 @@ export class Pace {
             const ms = gl.getQueryParameter(query, gl.QUERY_RESULT) / 1e6;
             gl.deleteQuery(query);
             if (disjoint || !(ms > 0.05)) continue;
+            this.record(kind, units, ms);
             this.judge(kind, scene, units, ms);
             const seen = units / ms;
             const rate = this.rates[kind];
@@ -226,6 +257,7 @@ export class Pace {
             gl.deleteSync(sync);
             fences.shift();
             this.lastDone = now;
+            this.record(kinds.join(), Math.max(...Object.values(units)), took);
             // what was sent before an alarm went off is late for the same reason, and no news
             if ((!fair && took < 1000) || sent < this.alarmed) continue;
             for (const kind of kinds) this.judge(kind, scene, units[kind], took);

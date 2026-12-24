@@ -3,35 +3,42 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 
 export const clamp = (v, low, high) => Math.max(low, Math.min(high, v));
 
+const queries = new Map();
+const mediaQuery = (query) => {
+    if (!queries.has(query)) queries.set(query, window.matchMedia(query));
+    return queries.get(query);
+};
+
 export function useMedia(query) {
     return useSyncExternalStore(
         (changed) => {
-            const m = window.matchMedia(query);
+            const m = mediaQuery(query);
             m.addEventListener('change', changed);
             return () => m.removeEventListener('change', changed);
         },
-        () => window.matchMedia(query).matches,
+        () => mediaQuery(query).matches,
     );
 }
 
 /** How much of the bottom of the window a phone's keyboard covers, in pixels. The layout isn't told about it. */
 export function useKeyboard() {
-    return useSyncExternalStore(
-        (changed) => {
-            const v = window.visualViewport;
-            v?.addEventListener('resize', changed);
-            v?.addEventListener('scroll', changed);
-            return () => {
-                v?.removeEventListener('resize', changed);
-                v?.removeEventListener('scroll', changed);
-            };
-        },
-        () => {
-            const v = window.visualViewport;
-            const covered = v && v.scale < 1.05 ? Math.round(window.innerHeight - v.height - v.offsetTop) : 0;
-            return covered > 80 ? covered : 0;
-        },
-    );
+    const [covered, setCovered] = useState(0);
+    useEffect(() => {
+        const v = window.visualViewport;
+        if (!v) return undefined;
+        // only when it changes: asking makes the browser work out the whole layout first
+        const measure = () => {
+            const gap = v.scale < 1.05 ? Math.round(window.innerHeight - v.height - v.offsetTop) : 0;
+            setCovered(gap > 80 ? gap : 0);
+        };
+        v.addEventListener('resize', measure);
+        v.addEventListener('scroll', measure);
+        return () => {
+            v.removeEventListener('resize', measure);
+            v.removeEventListener('scroll', measure);
+        };
+    }, []);
+    return covered;
 }
 
 /** A value that changes too often for React state: only what subscribes to it re-renders. */

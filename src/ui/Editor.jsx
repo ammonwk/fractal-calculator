@@ -14,6 +14,8 @@ import { useSharing } from './hooks/sharing.js';
 import { useShortcuts } from './hooks/shortcuts.js';
 import { paintMarbles } from './marbles.js';
 import { Signal, Toast, useMedia } from './parts.jsx';
+import { forgetPlace, keepPlace } from '../trouble/place.js';
+import { watchOver } from '../trouble/report.js';
 import { savePicture } from './picture.js';
 import { paused } from './variables.js';
 
@@ -81,7 +83,10 @@ export default function Editor({ saved, loading, problem, onRandom }) {
         (camera) => {
             cameraRef.current = camera;
             stopDive();
-            paintMarbles(camera.engine.gl);
+            if (camera.engine.responsive) {
+                forgetPlace();
+                paintMarbles(camera.engine.gl);
+            }
             if (import.meta.env.DEV) {
                 Object.assign(window, { engine: camera.engine, gestures: camera.gestures, camera });
             }
@@ -108,20 +113,29 @@ export default function Editor({ saved, loading, problem, onRandom }) {
         [patch, stopDive],
     );
     const views = useRef({}); // where the base fractal and the Julia set were last looked at, by `julia`
+    // what's on screen, which isn't what's in the box while that's half typed
+    const asSaved = () => saveState({ ...fractal, input, variables }, cameraRef.current.framed());
     const {
         share,
         open: openShare,
         close: closeShare,
     } = useSharing(() => {
         const camera = cameraRef.current;
-        // what's on screen, which isn't what's in the box while that's half typed
-        return (
-            camera?.engine.scene && {
-                saved: saveState({ ...fractal, input, variables }, camera.framed()),
-                picture: camera.thumbnail(512, 300),
-            }
-        );
+        return camera?.engine.scene && { saved: asSaved(), picture: camera.thumbnail(512, 300) };
     });
+
+    // ---- when something goes wrong ----
+
+    const cutOff = useRef(null);
+    cutOff.current = () => keepPlace(asSaved());
+    useEffect(
+        () =>
+            watchOver(() => {
+                const { input: equation, julia: kind } = fractalRef.current;
+                return { ...cameraRef.current?.engine.describe(), equation, julia: kind };
+            }),
+        [],
+    );
 
     const current = useRef(saved);
     useEffect(() => {
@@ -258,6 +272,7 @@ export default function Editor({ saved, loading, problem, onRandom }) {
                 quality={0.5 + (quality / 100) * 0.72}
                 onReady={handleReady}
                 onZoom={handleZoom}
+                onCutOff={() => cutOff.current()}
                 onGrab={() => {
                     stopDive();
                     if (touch) setHidden(false);

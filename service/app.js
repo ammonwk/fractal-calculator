@@ -9,6 +9,7 @@ const { ObjectId } = require('mongodb');
 
 const MINUTE = 60 * 1000;
 const NAMELESS = 'Fractal';
+const LONGEST_REPORT = 40000; // characters
 
 /** Something to tell whoever asked, with an HTTP status. */
 class Refusal extends Error {
@@ -44,6 +45,7 @@ function createApp({ fractals, metrics, adminPassword, nameImage, site }) {
     const pool = fractals.collection('randomFractals');
     const visits = metrics.collection('pageVisits');
     const visitors = metrics.collection('uniqueVisitors');
+    const troubles = metrics.collection('troubles');
 
     const app = express();
     app.set('trust proxy', 'loopback'); // Nginx
@@ -152,6 +154,18 @@ function createApp({ fractals, metrics, adminPassword, nameImage, site }) {
         }),
     );
 
+    // What went wrong in somebody's browser: see src/trouble/report.js. Kept for a while, then dropped.
+    app.post(
+        '/api/trouble',
+        rateLimit({ windowMs: 15 * MINUTE, limit: 30 }),
+        answer(async (req) => {
+            const { report } = req.body;
+            if (typeof report !== 'string' || report.length > LONGEST_REPORT) throw new Refusal(400, 'Not a report');
+            await troubles.insertOne({ createdAt: new Date(), report });
+            return {};
+        }),
+    );
+
     // ---- the admin page ----
 
     if (!adminPassword) console.warn('No adminPassword in dbConfig.json: admin routes are closed.');
@@ -192,6 +206,13 @@ function createApp({ fractals, metrics, adminPassword, nameImage, site }) {
                 })),
             };
         }),
+    );
+
+    app.post(
+        '/api/admin/getTroubles',
+        answer(async () => ({
+            troubles: await troubles.find().sort({ createdAt: -1 }).limit(100).toArray(),
+        })),
     );
 
     app.post(

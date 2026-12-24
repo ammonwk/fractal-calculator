@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { restForDive } from '../../fractal.js';
+import { note } from '../../trouble/diary.js';
 import { Signal, clamp } from '../parts.jsx';
 import { number, paused } from '../variables.js';
 
@@ -47,8 +48,32 @@ export function useDive(cameraRef, fractalRef, patch) {
         setDiving(false);
     }, [cameraRef]);
 
+    // Watching a dive takes no hands, so phones would lock halfway down.
+    useEffect(() => {
+        if (!diving || !navigator.wakeLock) return undefined;
+        let lock = null;
+        let over = false;
+        const hold = async () => {
+            if (document.hidden) return; // it's let go by itself then
+            try {
+                lock = await navigator.wakeLock.request('screen');
+                if (over) lock.release();
+            } catch {
+                /* low on battery, say */
+            }
+        };
+        hold();
+        document.addEventListener('visibilitychange', hold);
+        return () => {
+            over = true;
+            lock?.release();
+            document.removeEventListener('visibilitychange', hold);
+        };
+    }, [diving]);
+
     useEffect(() => {
         if (!diving) return undefined;
+        note('dive');
         const unsubscribe = rate.subscribe(() => cameraRef.current?.dive(rate.get()));
         // While diving, scrolling sets the pace instead of zooming.
         const wheel = (e) => {
@@ -58,6 +83,7 @@ export function useDive(cameraRef, fractalRef, patch) {
         };
         window.addEventListener('wheel', wheel, { passive: false, capture: true });
         return () => {
+            note('dive over');
             unsubscribe();
             window.removeEventListener('wheel', wheel, { capture: true });
         };

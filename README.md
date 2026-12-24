@@ -27,6 +27,7 @@ src/
 ├─ formula/               LaTeX in, a tree out
 ├─ engine/                the renderer; no React, no dependencies
 ├─ ui/                    everything around the picture
+├─ trouble/               what happens when a phone takes the GPU away: a diary, reports, a kept place
 └─ admin/                 which saved fractals the dice draw from
 service/                  Express and MongoDB, for saved fractals
 tests/                    everything that can be checked without a GPU
@@ -53,6 +54,8 @@ Inside the engine, in the order a formula meets them:
 **Why it never runs out of digits.** Floats give out after a few hundred times magnification. Past that, a worker computes *one* orbit in arbitrary precision, and the GPU iterates only each pixel's tiny *difference* from it. `codegen.js` derives a cancellation-free difference rule for every operation, so this works for whatever formula was typed, not just z² + c. Differences are stored as a float times a separate power of two, so 10⁻¹⁰⁰⁰ is as good a number as any.
 
 **Why it's fast.** Where differences are small, thousands of iterations collapse into one precomputed quadratic step. Work is cut into slices sized to the frame. Smooth areas, where the distance estimate proves nothing is hiding, are never refined.
+
+**Why it leaves the GPU alone.** Once a picture is finished nothing runs at all, until something moves. Nothing runs while the page is out of sight either: phones cut off apps that draw in the background, and then even a reload doesn't bring the picture back.
 
 **What the interface goes by.** The picture is the loud part. Controls that stay are docked to an edge; only what comes and goes sits on top of the picture, and it grows out of whatever opened it. When nobody has moved for a moment, all of it steps aside, and any movement brings it back.
 
@@ -81,6 +84,8 @@ npm run verify:ui    # the whole interface in Chrome, against a made-up server
 ```
 
 The first two run on every pull request. The others need Chrome and a graphics card, and take the names of the parts to run: `npm run verify -- dive flight`.
+
+When the picture is cut off on somebody's device, the page sends a report of what it was doing. To read the latest, with the admin password on stdin: `node tools/troubles.mjs`.
 
 `deployReact.sh` builds the site and puts it live, or puts the old one back if the new one doesn't answer.
 

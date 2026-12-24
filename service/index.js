@@ -24,6 +24,7 @@ async function start() {
     const metrics = client.db('metrics');
     await metrics.collection('pageVisits').createIndex({ date: 1 });
     await metrics.collection('uniqueVisitors').createIndex({ ip: 1 }, { unique: true });
+    await metrics.collection('troubles').createIndex({ createdAt: 1 }, { expireAfterSeconds: 90 * 24 * 3600 });
 
     const app = createApp({
         fractals,

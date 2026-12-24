@@ -7,8 +7,9 @@ export class ApiError extends Error {
     }
 }
 
-async function request(url, body) {
+async function request(url, body, extra) {
     const options = body && {
+        ...extra,
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
@@ -30,6 +31,9 @@ export const randomFractalId = async () => (await request('/api/randomFractal'))
 
 /** What an AI would call a picture, given as a data URL. */
 export const nameFractal = async (imageData) => (await request('/api/getFractalName', { imageData })).name;
+
+/** Tells that something went wrong. Goes through even if the page is on its way out. */
+export const sendReport = (body) => request('/api/trouble', { report: JSON.stringify(body) }, { keepalive: true });
 
 // ---- for the admin page ----
 

@@ -9,6 +9,7 @@ import { offset } from './view.js';
 const MOST_PIXELS = { phone: 1.4e6, other: 4e6 };
 const COARSEST = 0.25; // samples along a pixel's edge
 const MOST_ITERATIONS = 20000;
+const USUAL_ITERATIONS = 800; // what a unit of live work is about: a thousand pixels with this limit
 
 export class LivePicture {
     constructor({ gl, view, pace, programs, references, detail, small }) {
@@ -20,7 +21,8 @@ export class LivePicture {
          * at `density`. It has `counts` only once something has been drawn here rather than copied.
          */
         this.picture = null;
-        this.asked = null; // patches of the picture being asked about, for detail
+        this.curious = 0; // frames for which somebody will still want to know where there's detail
+        this.asked = null; // patches of the picture being asked about, for that
         this.answered = null; // and the last that were
     }
 
@@ -63,6 +65,11 @@ export class LivePicture {
         return picture;
     }
 
+    /** Whether what was drawn last is this scene. */
+    shows(scene) {
+        return this.picture?.scene === scene;
+    }
+
     drop() {
         if (!this.picture) return;
         const { color, fbo, counts } = this.picture;
@@ -74,7 +81,7 @@ export class LivePicture {
     // ---- drawing ----
 
     /** Draws the scene as it is now. Returns whether it should be drawn again. */
-    draw(scene, frame) {
+    draw(scene) {
         const { gl, view, pace, programs } = this;
         const picture = this.roomForCounts();
         const { counts, fit } = picture;
@@ -83,14 +90,13 @@ export class LivePicture {
 
         // Resolution follows how long the last frames took. Where even a coarse picture takes too long, it
         // makes do with fewer iterations too, as this can't be spread over several frames.
-        const want = Math.sqrt(Math.min(1, (pace.liveBudget(scene) * 1000) / (view.width * view.height)));
-        const limit =
-            Math.max(
-                100,
-                Math.min(iterationLimit(scene, view.zoom), MOST_ITERATIONS) * Math.min(1, (want / COARSEST) ** 2),
-            ) | 0;
+        const most = Math.min(iterationLimit(scene, view.zoom), MOST_ITERATIONS);
+        const costOf = (pixels, iterations) => ((pixels / 1000) * iterations) / USUAL_ITERATIONS;
+        const want = Math.sqrt(Math.min(1, pace.liveBudget(scene) / costOf(view.width * view.height, most)));
+        const limit = Math.max(100, most * Math.min(1, (want / COARSEST) ** 2)) | 0;
+        // gradually, unless it would take several times what there is to spend
         picture.scale +=
-            (Math.max(COARSEST, Math.min(fit, want)) - picture.scale) * (want < picture.scale / 2 ? 0.5 : 0.15);
+            (Math.max(COARSEST, Math.min(fit, want)) - picture.scale) * (want < picture.scale / 2 ? 1 : 0.15);
         // in steps, so the picture doesn't breathe
         const scale = picture.scale > 0.94 * fit ? fit : Math.min(fit, Math.ceil(picture.scale * 8) / 8);
         const w = Math.min(picture.w, Math.max(2, Math.round(view.width * scale)));
@@ -103,7 +109,7 @@ export class LivePicture {
         if (!program.ready() || (kind === 'delta' && !ref)) return true;
 
         const u_rect = [-1, -1, (2 * w) / picture.w, (2 * h) / picture.h];
-        pace.spend('live', scene, (w * h) / 1000, program, () => {
+        pace.spend('live', scene, costOf(w * h, limit), program, () => {
             drawInto(gl, counts.rawFbo, picture.w, picture.h);
             program.use({
                 ...programs.uniforms(program, scene, ref),
@@ -128,7 +134,7 @@ export class LivePicture {
             shadedAs: null,
             copied: false,
         });
-        if (frame % 6 === 0) this.askDetail();
+        if (this.curious > 0 && this.curious-- % 6 === 0) this.askDetail();
         return true;
     }
 
@@ -171,6 +177,8 @@ export class LivePicture {
 
     /** See Engine.detailMap. */
     detailMap() {
+        if (!this.curious) this.answered = null; // too long ago
+        this.curious = 30;
         if (!this.answered) return null;
         const { rough, size, columns, used, view, density } = this.answered;
         const k = 2 ** (this.view.density - density);

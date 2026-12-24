@@ -170,7 +170,7 @@ void main() {
 /** Draws every palette's marble, as {name: ImageData}, once the shader has compiled in the background. */
 export async function drawMarbles(gl, size) {
     const program = new Program(gl, MARBLE_VERTEX, MARBLE_FRAGMENT);
-    while (!program.ready()) {
+    while (!program.ready() || document.hidden) {
         if (gl.isContextLost()) return null;
         await new Promise((resolve) => {
             setTimeout(resolve, 30);

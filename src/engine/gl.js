@@ -12,6 +12,29 @@ export function getContext(canvas) {
     return gl;
 }
 
+/**
+ * Whether the GPU still does what it's told. One that has been cut off for good may go on taking orders
+ * without a word, so the only way to tell is to have it draw something and look.
+ */
+export function responds(gl) {
+    if (gl.isContextLost()) return false;
+    const target = gl.createRenderbuffer();
+    const fbo = gl.createFramebuffer();
+    const pixel = new Uint8Array(4);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, target);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, 1, 1);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, target);
+    gl.clearColor(1, 0, 1, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+    gl.clearColor(0, 0, 0, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.deleteFramebuffer(fbo);
+    gl.deleteRenderbuffer(target);
+    return pixel.join() === '255,0,255,255';
+}
+
 const FORMATS = {
     rgba32f: ['RGBA32F', 'RGBA', 'FLOAT', 4],
     rgba32ui: ['RGBA32UI', 'RGBA_INTEGER', 'UNSIGNED_INT', 4],

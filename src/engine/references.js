@@ -16,9 +16,13 @@ export class References {
         this.onUpdate = onUpdate;
         this.current = null;
         this.pending = null;
+        this.arrived = null; // the worker's latest answer, until the next frame
         this.id = 0;
         this.worker = new Worker(new URL('./orbit.worker.js', import.meta.url), { type: 'module' });
-        this.worker.onmessage = ({ data }) => this.receive(data);
+        this.worker.onmessage = ({ data }) => {
+            this.arrived = data;
+            this.onUpdate();
+        };
     }
 
     /** Whether a reference, finished or not, is right for the view as it is now. */
@@ -53,11 +57,18 @@ export class References {
         );
     }
 
+    /** Whether a scene is about to get one, or has just got it. */
+    serves(scene) {
+        const { pending, current } = this;
+        if (pending?.scene === scene) return performance.now() - pending.since < HURRY;
+        return current?.scene === scene;
+    }
+
     /** Whether the one being computed is worth waiting for. */
     isComing(scene, maxIter) {
         const { pending } = this;
         if (!pending) return false;
-        if (pending.scene !== scene) return pending.scene.live && performance.now() - pending.since < HURRY;
+        if (pending.scene !== scene) return pending.scene.live && this.serves(pending.scene);
         return this.covers(pending, scene) && (pending.maxIter >= maxIter || !!this.usable(scene));
     }
 
@@ -89,9 +100,12 @@ export class References {
         this.worker.postMessage({ id: this.id, job });
     }
 
-    receive({ id, result, error }) {
-        const { pending } = this;
-        if (id !== pending?.id) return;
+    /** Takes in what the worker has finished since the last frame. */
+    collect() {
+        const { pending, arrived } = this;
+        this.arrived = null;
+        if (!arrived || arrived.id !== pending?.id) return;
+        const { result, error } = arrived;
         this.pending = null;
         if (error) {
             console.error('Reference orbit failed:', error);
@@ -99,7 +113,6 @@ export class References {
             this.release(this.current);
             this.current = { ...pending, ...this.upload(result) };
         }
-        this.onUpdate();
     }
 
     /** Hands an orbit to the GPU, and says what shaders need to know about it. */
