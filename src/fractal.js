@@ -5,15 +5,13 @@ import { parse } from './components/EquationParser/parsing.jsx';
 import { tokenize } from './components/EquationParser/tokenizing.jsx';
 import { recoverLatex } from './recover.js';
 
-export const HOME_VIEW = { x: '-0.7', y: '0.12', zoom: Math.log2(0.9) };
-
+/** Where everything starts. It has no view of its own: it's shown whole, on whatever screen there is. */
 export const DEFAULT_FRACTAL = {
     input: 'z^2+c+az-\\frac{a}{2}',
     iterations: 800,
     cutoff: 100,
-    view: { x: '-0.7', y: '0.12', zoom: Math.log2(0.8) },
     colorScheme: 'Rainbow',
-    variables: { a: { value: 0.185, min: 0, max: 3, step: -0.005, animationMode: 'none', isPlaying: true, playMode: 'bounce', speed: 60, isExpanded: true } },
+    variables: { a: { value: 0.185, min: 0, max: 2, step: -0.0035, isPlaying: true, playMode: 'bounce', speed: 60, isExpanded: false } },
     inJuliaSetMode: false,
     juliaParam: { x: 0, y: 0 },
 };

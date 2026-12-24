@@ -3,6 +3,7 @@
 // Colour depends only on a point's own iteration count, never on what else is in view, so nothing
 // changes hue while the picture slides. Counts grow without limit as you descend, so past the first
 // hundred or so they are compressed logarithmically.
+import { Program } from './gl.js';
 import { HEAD, STATUS } from './shaders.js';
 
 export const SCHEMES = ['Rainbow', 'Snowflake', 'Watercolors', 'Twinkling Stars', 'Psychedelics', 'Fire and Embers', 'Ocean Waves', 'Aurora Borealis', 'The Matrix', 'Midnight Gold', 'Ember and Ice', 'Orchid', 'Sea Glass', 'Ink'];
@@ -16,12 +17,8 @@ flat out float v_scale; flat out float v_open;
 const vec2 P[4] = vec2[4](vec2(0, 0), vec2(1, 0), vec2(0, 1), vec2(1, 1));
 void main() { v_scale = a_scale.x; v_open = a_scale.y; gl_Position = vec4((a_rect.xy + P[gl_VertexID] * a_rect.zw) / u_size * 2.0 - 1.0, 0.0, 1.0); }`;
 
-export const SHADE_FRAGMENT = `${HEAD}${STATUS}
-uniform usampler2DArray u_values;
-uniform int u_layer, u_scheme;
-uniform float u_time, u_shift, u_relief;
-flat in float v_scale; flat in float v_open;
-layout(location = 0) out vec4 o_color;
+// The palettes themselves: colour as a function of iteration count. Needs u_scheme and u_time.
+const COLOUR = `
 const float TAU = 6.283185307;
 
 vec3 linear(vec3 c) { c = clamp(c, 0.0, 1.0); return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c)); }
@@ -72,7 +69,15 @@ vec3 scheme(float x) {
   float g = step(0.5, abs(sin(t * 3.0 + x * 5.0))) * step(0.9, fract(sin(floor(x * 4.0) * 100.0 + floor(t * 8.0) * 30.0) * 43758.5453));
   return mix(vec3(0.0), vec3(0.0, 0.1 + 0.9 * g, 0.0), smoothstep(0.8, 2.4, x));
 }
+`;
 
+export const SHADE_FRAGMENT = `${HEAD}${STATUS}
+uniform usampler2DArray u_values;
+uniform int u_layer, u_scheme;
+uniform float u_time, u_shift, u_relief;
+flat in float v_scale; flat in float v_open;
+layout(location = 0) out vec4 o_color;
+${COLOUR}
 void main() {
   uvec2 v = texelFetch(u_values, ivec3(ivec2(gl_FragCoord.xy), u_layer), 0).xy;
   uint status = v.x >> 28;
@@ -97,3 +102,55 @@ void main() {
   }
   o_color = vec4(sqrt(clamp(c, 0.0, 1.0)), 1.0);     // square root of linear light spends the 10 bits where eyes notice
 }`;
+
+// A palette as a small swirling marble: the count climbs by one full loop of colours per turn, like
+// the spirals it will be used on.
+const LOOPS = { Rainbow: 41.888, Psychedelics: 62.832, 'Midnight Gold': 62, 'Ember and Ice': 62, Orchid: 62, 'Sea Glass': 62, Ink: 88.571 };
+const REACH = { Snowflake: [3, 420], Watercolors: [0, 62], 'Twinkling Stars': [30, 260], 'Fire and Embers': [14, 3.2], 'Ocean Waves': [16, 12], 'Aurora Borealis': [10, 11], 'The Matrix': [6, 8] };
+const MARBLE_VERTEX = `${HEAD}
+out vec2 v_at;
+const vec2 P[4] = vec2[4](vec2(-1, -1), vec2(1, -1), vec2(-1, 1), vec2(1, 1));
+void main() { v_at = P[gl_VertexID]; gl_Position = vec4(v_at, 0.0, 1.0); }`;
+const MARBLE_FRAGMENT = `${HEAD}
+uniform int u_scheme; uniform float u_time, u_loop, u_soft; uniform vec2 u_reach;
+in vec2 v_at;
+layout(location = 0) out vec4 o_color;
+${COLOUR}
+vec3 at(vec2 p) {
+  float turn = atan(p.y, p.x) / TAU + 0.62 * log2(length(p) + 0.04);
+  // palettes that never repeat go there and back instead
+  return scheme(u_loop > 0.0 ? 4.0 * u_loop + turn * u_loop : u_reach.x + u_reach.y * abs(fract(turn) * 2.0 - 1.0));
+}
+void main() {
+  vec3 c = vec3(0.0);
+  for (int i = 0; i < 16; i++) c += clamp(at(v_at + (vec2(i & 3, i >> 2) - 1.5) * u_soft * 0.25), 0.0, 1.0);
+  float r = length(v_at);
+  c = c / 16.0 * (1.0 - 0.45 * smoothstep(0.55, 1.0, r)) + 0.16 * smoothstep(0.75, 0.0, length(v_at - vec2(-0.38, 0.42)));
+  o_color = vec4(c, 1.0);
+}`;
+
+/** Draws every palette's marble, as {name: ImageData}, once the shader has compiled in the background. */
+export async function drawMarbles(gl, size) {
+    const program = new Program(gl, MARBLE_VERTEX, MARBLE_FRAGMENT);
+    while (!program.ready()) { if (gl.isContextLost()) return null; await new Promise((resolve) => { setTimeout(resolve, 30); }); }
+    const target = gl.createRenderbuffer(), fbo = gl.createFramebuffer(), marbles = {};
+    gl.bindRenderbuffer(gl.RENDERBUFFER, target);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, size, size);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, target);
+    gl.viewport(0, 0, size, size);
+    gl.disable(gl.BLEND);
+    gl.bindVertexArray(null);
+    SCHEMES.forEach((name, i) => {
+        program.use({ u_scheme: i, u_time: 0.9, u_loop: LOOPS[name] || 0, u_reach: REACH[name] || [0, 0], u_soft: 2 / size });
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        const pixels = new Uint8ClampedArray(size * size * 4);
+        gl.readPixels(0, 0, size, size, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+        marbles[name] = new ImageData(pixels, size, size);
+    });
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.deleteFramebuffer(fbo);
+    gl.deleteRenderbuffer(target);
+    program.dispose();
+    return marbles;
+}

@@ -8,7 +8,6 @@ import { DEFAULT_FRACTAL, formulaSettings, readFormula, restForDive, restored, s
 import { parseShader, recoverLatex } from '../src/recover.js';
 import { Field } from '../src/engine/field.js';
 import { Scout } from '../src/engine/scout.js';
-import { formatMagnification } from '../src/components/Controls/ZoomReadout.jsx';
 
 const program = (latex, params = {}, options) => compileFormula(readFormula(latex, Object.fromEntries(Object.entries(params).map(([k, value]) => [k, { value }]))).ast, params, options);
 
@@ -202,11 +201,6 @@ describe('saved fractals', () => {
         expect(at(false)).toEqual(C.div(s, c));
     });
 
-    it('writes magnifications people can read', () => {
-        expect(formatMagnification(0)).toBe('1.0×');
-        expect(formatMagnification(Math.log2(48123))).toBe('48,000×');
-        expect(formatMagnification(1000)).toBe('1.1 × 10³⁰¹');
-    });
 });
 
 // What the graphics card would compute for a piece of saved shader code.

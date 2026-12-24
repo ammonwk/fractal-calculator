@@ -1,34 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
-import DraggableBead from './DraggableBead';
 import { Engine } from '../../engine/engine.js';
 import { Gestures } from '../../engine/gestures.js';
-
-/** Tells which part of the canvas isn't behind a panel, in canvas pixels from its middle: {x, y} is the centre, {w, h} half the size. */
-function plainSight(canvas, engine) {
-    let known = null, checked = -Infinity;
-    return () => {
-        if (performance.now() - checked < 300) return known;
-        checked = performance.now();
-        const box = canvas.getBoundingClientRect(), k = engine.view.width / box.width;
-        let { left, right, top, bottom } = box;
-        document.querySelectorAll('[data-covers]').forEach((panel) => {
-            const r = panel.getBoundingClientRect();
-            if (panel.dataset.covers === 'left') left = Math.max(left, r.right);
-            if (panel.dataset.covers === 'right') right = Math.min(right, r.left);
-            if (panel.dataset.covers === 'top') top = Math.max(top, r.bottom);
-        });
-        known = { x: ((left + right - box.left - box.right) / 2) * k, y: ((top + bottom - box.top - box.bottom) / 2) * k, w: ((right - left) / 2) * k, h: ((bottom - top) / 2) * k };
-        return known;
-    };
-}
+import { easedSight, plainSight, wholeView } from './sight.js';
+import { Veil } from './veil.js';
 
 /**
  * The drawing surface. The camera lives in the engine rather than in React state: it moves every
- * frame and holds more digits than a number can. `onReady` hands out the engine and its gestures.
+ * frame and holds more digits than a number can. `onReady` hands out the engine, its gestures and
+ * the veil. Without an initial view it shows the whole fractal.
  */
-function FractalCanvas({ formula, initialView, colorScheme, relief, quality, inJuliaSetMode, juliaParam, setJuliaParam, onReady, onView, onGrab }) {
-    const canvasRef = useRef(null);
-    const engineRef = useRef(null);
+function FractalCanvas({ formula, initialView, colorScheme, relief, quality, onReady, onView, onGrab }) {
+    const canvasRef = useRef(null), veilRef = useRef(null), engineRef = useRef(null);
     const onViewRef = useRef(onView);
     onViewRef.current = onView;
     const [failure, setFailure] = useState(null);
@@ -38,15 +20,16 @@ function FractalCanvas({ formula, initialView, colorScheme, relief, quality, inJ
     const deaths = useRef([]);
 
     useEffect(() => {
-        let engine, gestures;
+        const canvas = canvasRef.current;
+        let engine;
         try {
-            engine = new Engine(canvasRef.current, {
+            engine = new Engine(canvas, {
                 onView: () => onViewRef.current?.(engine),
-                onError: () => setFailure('Your graphics driver couldn’t draw this formula. Try changing it a little.'),
+                onError: () => setFailure('Your graphics driver couldn’t draw this equation. Try changing it a little.'),
                 onGone: () => {
                     const now = performance.now();
                     deaths.current = [...deaths.current.filter((t) => now - t < 60000), now];
-                    if (deaths.current.length > 3) { setFailure('This is too much for this device’s graphics chip. Try a simpler formula or fewer iterations.'); return; }
+                    if (deaths.current.length > 3) { setFailure('This is too much for this device’s graphics chip. Try a simpler equation or fewer iterations.'); return; }
                     lastView.current = { ...engine.view.toStrings(), zoom: engine.view.zoom };
                     setLife((n) => n + 1);
                 },
@@ -56,16 +39,18 @@ function FractalCanvas({ formula, initialView, colorScheme, relief, quality, inJ
             setFailure('JuliaScope needs WebGL2, which this browser doesn’t offer.');
             return undefined;
         }
-        gestures = new Gestures(engine, canvasRef.current, plainSight(canvasRef.current, engine));
-        engine.setView(lastView.current.x, lastView.current.y, lastView.current.zoom);
+        const gestures = new Gestures(engine, canvas, easedSight(canvas)), veil = new Veil(engine, veilRef.current);
+        const view = lastView.current || wholeView(canvas, formula?.julia);
+        engine.setView(view.x, view.y, view.zoom);
+        if (view.framed) { const { x, y } = plainSight(canvas); engine.view.pan(x, y); }
         engineRef.current = engine;
         engine.setScheme(colorScheme);
         engine.setRelief(relief);
         engine.setQuality(quality);
         if (formula) engine.setFormula(formula);
-        onReady?.(engine, gestures);
+        onReady?.(engine, gestures, veil);
         onViewRef.current?.(engine);
-        return () => { gestures.dispose(); engine.dispose(); engineRef.current = null; };
+        return () => { veil.dispose(); gestures.dispose(); engine.dispose(); engineRef.current = null; };
         // These are only a starting point; the effects below pass changes on.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [life]);
@@ -76,12 +61,10 @@ function FractalCanvas({ formula, initialView, colorScheme, relief, quality, inJ
     useEffect(() => { engineRef.current?.setQuality(quality); }, [quality]);
 
     return (
-        <div style={{ position: 'relative', width: '100%', height: '100%' }}>
-            <canvas key={life} ref={canvasRef} onPointerDown={onGrab} style={{ display: 'block', width: '100%', height: '100%', cursor: 'grab', background: '#020203' }} aria-label="Fractal. Scroll to zoom, drag to move." />
-            {failure && (
-                <div role="alert" className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 max-w-sm p-4 rounded-lg bg-gray-800 text-gray-100 text-sm shadow-lg">{failure}</div>
-            )}
-            {inJuliaSetMode && <DraggableBead canvasRef={canvasRef} juliaParam={juliaParam} setJuliaParam={setJuliaParam} />}
+        <div className="picture">
+            <canvas key={life} ref={canvasRef} onPointerDown={onGrab} aria-label="Fractal. Scroll to zoom, drag to move." />
+            <canvas ref={veilRef} className="veil drawn" aria-hidden="true" />
+            {failure && <div role="alert" className="failure">{failure}</div>}
         </div>
     );
 }

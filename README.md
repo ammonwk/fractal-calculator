@@ -13,7 +13,8 @@ JuliaScope is a high-performance web application for exploring and visualizing m
 - **Endless zoom**: any formula, to any depth your patience allows. 10³⁰⁰ is comfortable; detail there is computed exactly, not guessed
 - **LaTeX to GLSL compilation**: type an equation, get a GPU program
 - **Dive forever**: press ∞ and it flies on by itself. It scouts ahead for places that stay full of detail and look unlike what it has just shown you; point with the mouse to turn it
-- **Live variables and Julia sets**: drag or animate a parameter and the picture follows
+- **Live variables**: a letter the equation doesn't know becomes a slider, and sliders can play
+- **Julia sets**: drag a point across a map of the fractal and its Julia set follows
 - **Sharing**: a link reproduces the exact spot, however deep
 
 ## How it works
@@ -33,6 +34,8 @@ src/engine/            the renderer; no React, no dependencies
 ├─ field.js            escape counts on the CPU at any depth, for the scout
 └─ palettes.js         colour
 src/components/        the interface around it
+├─ FractalCanvas/      the picture: which part is in plain sight, crossfades between places
+└─ ui/                 what floats on it, styled in ui.css
 service/               Express + MongoDB, for saved fractals
 ```
 

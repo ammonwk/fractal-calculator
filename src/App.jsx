@@ -10,8 +10,6 @@ function App() {
   return (
     <Router>
       <Routes>
-        <Route path="/" element={<FractalLoader />} />
-        <Route path="/share/:id" element={<FractalLoader />} />
         <Route path="/manage-fractals" element={<ManagementPage />} />
         <Route path="/experiment" element={<Suspense fallback={null}><DeepZoomExperiment /></Suspense>} />
         <Route path="*" element={<FractalLoader />} />
