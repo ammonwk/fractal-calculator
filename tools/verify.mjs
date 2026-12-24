@@ -49,6 +49,15 @@ const CASES = [
         y: '-0.38766682287928233563',
         zoom: 40,
     },
+    // every orbit starts 0, 1, c, so at first there is no difference between points at all
+    { name: 'tower, 2^30', tex: 'c^z', x: '-1.244509919463029901048', y: '0.12026014040233270174', zoom: 30.6 },
+    {
+        name: 'tower, 2^50',
+        tex: 'c^z',
+        x: '-1.244509919957201331151233459',
+        y: '0.120260139248245251129895927',
+        zoom: 50.6,
+    },
     {
         name: 'Julia, 2^8',
         tex: 'z^2+c',
@@ -94,10 +103,15 @@ const report = (ok, name, detail) => {
     console.log(`${ok ? '✓' : '✗'} ${name.padEnd(24)} ${detail}`);
 };
 
-/** The smooth iteration count of one sample, nudged by (dx, dy) sample widths; Infinity if it never escapes. */
-function smoothCount({ tex, params = {}, julia }, s, limit, dx = 0, dy = 0) {
+function compile({ tex, params = {}, julia }) {
     const variables = Object.fromEntries(Object.entries(params).map(([k, value]) => [k, { value }]));
-    const program = compileFormula(readFormula(tex, variables).ast, params, { julia });
+    return compileFormula(readFormula(tex, variables).ast, params, { julia });
+}
+
+/** The smooth iteration count of one sample, nudged by (dx, dy) sample widths; Infinity if it never escapes. */
+function smoothCount(c, s, limit, dx = 0, dy = 0) {
+    const { julia } = c;
+    const program = compile(c);
     const P = s.bits + 90;
     const k = new BigContext(P);
     const place = (v, d) => (BigInt(v) << 90n) + (BigInt(Math.round(d * 2 ** 40)) << 51n);
@@ -112,7 +126,10 @@ function smoothCount({ tex, params = {}, julia }, s, limit, dx = 0, dy = 0) {
             throw e;
         }
         const size = Math.hypot(toNumber(z[0], P), toNumber(z[1], P));
-        if (size > 100) return n - Math.log(Math.log(size) / Math.log(100)) / Math.log(program.degree);
+        if (size > 100) {
+            // formulas that grow like no power have no such fraction, so any will do
+            return program.degree ? n - Math.log(Math.log(size) / Math.log(100)) / Math.log(program.degree) : n;
+        }
     }
     return Infinity;
 }
@@ -140,21 +157,20 @@ const sections = {
             await page.close();
             let bad = 0;
             let checked = 0;
+            // without a power to go by, only whole counts can be compared
+            const slack = compile(c).degree ? 0.03 : 1.03;
             for (const s of samples) {
-                const escaped = s.status === 1;
-                const limit = escaped ? s.count + 4000 : 3000;
+                const count = s.status === 1 ? s.count : Infinity;
+                const limit = s.status === 1 ? s.count + 4000 : 3000;
+                const fits = (counts) => count >= Math.min(...counts) - slack && count <= Math.max(...counts) + slack;
                 const want = smoothCount(c, s, limit);
                 checked++;
-                if (!escaped) {
-                    if (want !== Infinity) bad++;
-                    continue;
-                }
-                if (Math.abs(s.count - want) < 0.03) continue;
+                if (fits([want])) continue;
                 // counts change wildly between neighbours near the set, so ask what's true a hair away instead
                 const near = Array.from({ length: 8 }, (_, i) =>
                     smoothCount(c, s, limit, 0.05 * Math.cos(i * 0.785), 0.05 * Math.sin(i * 0.785)),
-                ).concat(want);
-                if (s.count < Math.min(...near) - 0.03 || s.count > Math.max(...near) + 0.03) bad++;
+                );
+                if (!fits([...near, want])) bad++;
             }
             // a couple of samples per hundred sit in true chaos, where eight probes can't bracket the answer
             report(
@@ -253,6 +269,7 @@ const sections = {
             ['home', CASES[0]],
             ['default', { ...CASES[4], x: '-0.7', y: '0.12', zoom: 0 }],
             ['sine', { tex: '\\sin\\left(z^2+c\\right)', x: '0', y: '0', zoom: -1 }],
+            ['tower, from 2^18', { ...CASES.find((c) => c.name === 'tower, 2^30'), zoom: 18 }],
         ]) {
             const page = await open();
             const { seen, from, to } = await page.evaluate((x) => window.fly(x), {

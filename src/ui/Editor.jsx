@@ -14,8 +14,10 @@ import { useSharing } from './hooks/sharing.js';
 import { useShortcuts } from './hooks/shortcuts.js';
 import { paintMarbles } from './marbles.js';
 import { Signal, Toast, useMedia } from './parts.jsx';
+import { note as writeDown } from '../trouble/diary.js';
 import { forgetPlace, keepPlace } from '../trouble/place.js';
 import { watchOver } from '../trouble/report.js';
+import { did } from '../usage.js';
 import { savePicture } from './picture.js';
 import { paused } from './variables.js';
 
@@ -121,11 +123,14 @@ export default function Editor({ saved, loading, problem, onRandom }) {
         close: closeShare,
     } = useSharing(() => {
         const camera = cameraRef.current;
+        did('shared');
         return camera?.engine.scene && { saved: asSaved(), picture: camera.thumbnail(512, 300) };
     });
 
     // ---- when something goes wrong ----
 
+    const { input: typed } = fractal;
+    useEffect(() => writeDown('equation', typed), [typed]);
     const cutOff = useRef(null);
     cutOff.current = () => keepPlace(asSaved());
     useEffect(
@@ -178,6 +183,7 @@ export default function Editor({ saved, loading, problem, onRandom }) {
         const camera = cameraRef.current;
         if (saving || !camera?.engine.scene) return;
         setSaving(true);
+        did('saved');
         if (!touch) setNote({ text: 'Naming your picture…', busy: true });
         try {
             const name = await savePicture(camera.engine, touch);

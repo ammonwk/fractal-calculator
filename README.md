@@ -85,6 +85,8 @@ npm run verify:ui    # the whole interface in Chrome, against a made-up server
 
 The first two run on every pull request. The others need Chrome and a graphics card, and take the names of the parts to run: `npm run verify -- dive flight`.
 
+The page counts how many people open it, look around, dive and so on, by the day and without saying who. The admin page at `/manage-fractals` sums up the week.
+
 When the picture is cut off on somebody's device, the page sends a report of what it was doing. To read the latest, with the admin password on stdin: `node tools/troubles.mjs`.
 
 `deployReact.sh` builds the site and puts it live, or puts the old one back if the new one doesn't answer.

@@ -10,6 +10,7 @@ const { ObjectId } = require('mongodb');
 const MINUTE = 60 * 1000;
 const NAMELESS = 'Fractal';
 const LONGEST_REPORT = 40000; // characters
+const DEEDS = new Set(['opened', 'explored', 'typed', 'dived', 'shared', 'saved']);
 
 /** Something to tell whoever asked, with an HTTP status. */
 class Refusal extends Error {
@@ -46,6 +47,7 @@ function createApp({ fractals, metrics, adminPassword, nameImage, site }) {
     const visits = metrics.collection('pageVisits');
     const visitors = metrics.collection('uniqueVisitors');
     const troubles = metrics.collection('troubles');
+    const usage = metrics.collection('usage');
 
     const app = express();
     app.set('trust proxy', 'loopback'); // Nginx
@@ -166,6 +168,20 @@ function createApp({ fractals, metrics, adminPassword, nameImage, site }) {
         }),
     );
 
+    // What people do: see src/usage.js. Only totals per day are kept.
+    app.post(
+        '/api/usage',
+        rateLimit({ windowMs: 15 * MINUTE, limit: 100 }),
+        answer(async (req) => {
+            const { what, again } = req.body;
+            if (!DEEDS.has(what)) throw new Refusal(400, 'Nothing to count');
+            const day = new Date().toISOString().slice(0, 10);
+            const counts = again === true ? { [what]: 1, [`${what}Again`]: 1 } : { [what]: 1 };
+            await usage.updateOne({ _id: day }, { $inc: counts }, { upsert: true });
+            return {};
+        }),
+    );
+
     // ---- the admin page ----
 
     if (!adminPassword) console.warn('No adminPassword in dbConfig.json: admin routes are closed.');
@@ -211,8 +227,13 @@ function createApp({ fractals, metrics, adminPassword, nameImage, site }) {
     app.post(
         '/api/admin/getTroubles',
         answer(async () => ({
-            troubles: await troubles.find().sort({ createdAt: -1 }).limit(100).toArray(),
+            troubles: await troubles.find().sort({ createdAt: -1 }).limit(200).toArray(),
         })),
+    );
+
+    app.post(
+        '/api/admin/getUsage',
+        answer(async () => ({ days: await usage.find().sort({ _id: -1 }).limit(60).toArray() })),
     );
 
     app.post(

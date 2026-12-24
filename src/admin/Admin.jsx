@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { listFractals, loadFractal, setInRandomPool } from '../api.js';
+import { listFractals, listUsage, loadFractal, setInRandomPool } from '../api.js';
 import { renderPreview } from '../engine/preview.js';
 import { Segments, Spinner } from '../ui/parts.jsx';
 import '../ui/ui.css';
@@ -81,6 +81,25 @@ function Card({ fractal: { id, createdAt, isInRandomPool }, onPool }) {
     );
 }
 
+/** How many people there have been this week. One who opens two pages counts twice. */
+function Usage({ password }) {
+    const [days, setDays] = useState(null);
+    useEffect(() => {
+        listUsage(password)
+            .then(setDays)
+            .catch((error) => console.error('No usage:', error));
+    }, [password]);
+    if (!days) return null;
+    const weekAgo = new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString().slice(0, 10);
+    const total = (what) => days.reduce((sum, day) => sum + ((day._id > weekAgo && day[what]) || 0), 0);
+    return (
+        <p>
+            In 7 days, {total('opened')} opened it, {total('explored')} looked around ({total('exploredAgain')} not for
+            the first time), {total('dived')} dived, {total('typed')} typed an equation, {total('shared')} shared.
+        </p>
+    );
+}
+
 /** Every saved fractal, and which of them the dice button draws from. */
 export default function Admin() {
     const [password, setPassword] = useState(null);
@@ -143,6 +162,7 @@ export default function Admin() {
                             </button>
                         </nav>
                     </header>
+                    <Usage password={password} />
                     {problem && <p role="alert">{problem}</p>}
                     <section>
                         {listed.slice(shown * PER_PAGE, (shown + 1) * PER_PAGE).map((fractal) => (

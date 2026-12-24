@@ -44,7 +44,7 @@ function fakeDb() {
             updateOne: async (filter, { $inc = {}, $setOnInsert = {} }) => {
                 const doc = docs.find((d) => matches(d, filter));
                 if (!doc) await insertOne({ ...filter, ...$setOnInsert, ...$inc });
-                else for (const [key, by] of Object.entries($inc)) doc[key] += by;
+                else for (const [key, by] of Object.entries($inc)) doc[key] = (doc[key] ?? 0) + by;
             },
         };
     };
@@ -134,6 +134,16 @@ describe('the server', () => {
         await expectRefusal(await post('/api/admin/getTroubles', {}), 401, 'Unauthorized');
         const { troubles } = await (await admin('getTroubles')).json();
         expect(troubles.map((t) => t.report)).toEqual([report]);
+    });
+
+    it('counts what people do by the day, and only that', async () => {
+        expect((await post('/api/usage', { what: 'opened', again: true })).status).toBe(200);
+        await post('/api/usage', { what: 'opened' });
+        await post('/api/usage', { what: 'dived' });
+        await expectRefusal(await post('/api/usage', { what: '$set' }), 400, 'Nothing to count');
+        await expectRefusal(await post('/api/admin/getUsage', {}), 401, 'Unauthorized');
+        const { days } = await (await admin('getUsage')).json();
+        expect(days).toEqual([{ _id: new Date().toISOString().slice(0, 10), opened: 2, openedAgain: 1, dived: 1 }]);
     });
 
     it('serves the page at any address, and code to keep', async () => {

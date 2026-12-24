@@ -35,7 +35,13 @@ export const nameFractal = async (imageData) => (await request('/api/getFractalN
 /** Tells that something went wrong. Goes through even if the page is on its way out. */
 export const sendReport = (body) => request('/api/trouble', { report: JSON.stringify(body) }, { keepalive: true });
 
+/** Counts that somebody did something. `again` says whether they have been here on an earlier day. */
+export const sendUsage = (what, again) => request('/api/usage', { what, again }, { keepalive: true });
+
 // ---- for the admin page ----
+
+/** Resolves to [{_id: day, opened, explored, ...}], newest first. */
+export const listUsage = async (password) => (await request('/api/admin/getUsage', { password })).days;
 
 /** Resolves to [{id, createdAt, isInRandomPool}], newest first. */
 export const listFractals = async (password) => (await request('/api/admin/getAllFractals', { password })).fractals;
