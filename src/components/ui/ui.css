@@ -254,6 +254,7 @@
 .covered .depth, .covered .dock { opacity: 0; visibility: hidden; }
 @media (max-width: 700px) {
     .depth { flex-wrap: wrap; justify-content: center; row-gap: 0; }
+    .depth .busy { position: absolute; left: 9px; top: calc(50% - 3.5px); margin: 0; }          /* or it would take a line of its own */
     .depth.diving:not(.bare *) .aside { display: none; }
     .bare .depth { flex-direction: column; padding: 6px 18px !important; }
 }
