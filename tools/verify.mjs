@@ -7,6 +7,7 @@
 //   dive    frames caught in the middle of a dive must look like the same view drawn at leisure. The
 //           centres dived at are the hardest there are: spirals that take thousands of steps to unwind
 //   strain  a formula many times heavier than the last one mustn't flood the GPU, or phones cut it off
+//   slider  moving a value must keep the picture moving at any depth, without flooding the GPU either
 //   flight  left to itself, a dive must keep going with detail in the middle of the screen all along
 //
 // Needs Chrome. The canvas runs headless, so nothing appears.
@@ -221,6 +222,30 @@ const sections = {
         });
         await page.close();
         report(worst < 200, 'strain: sin(z^3.201+c)', `longest frame ${worst.toFixed(0)} ms of GPU work`);
+    },
+
+    async slider() {
+        for (const [name, c] of [
+            ['default, 2^8', { x: '-0.7436', y: '0.1318', zoom: 8 }],
+            ['default, 2^75', { ...CASES[2], zoom: 74.9 }],
+        ]) {
+            const page = await open();
+            const took = await page.evaluate((x) => window.slide(x), {
+                ...c,
+                tex: CASES[4].tex,
+                name: 'a',
+                from: 0,
+                step: 2 ** (-c.zoom - 6),
+                seconds: 3,
+            });
+            await page.close();
+            const worst = Math.max(...took);
+            report(
+                took.length > 20 && worst < 200,
+                `slider: ${name}`,
+                `${(took.length / 3).toFixed(0)} pictures a second, the longest ${worst.toFixed(0)} ms of GPU work`,
+            );
+        }
     },
 
     async flight() {

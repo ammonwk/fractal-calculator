@@ -201,4 +201,50 @@ async function strain(what) {
     return Math.max(...took.values());
 }
 
-Object.assign(window, { engine, gestures, frame, show, settled, samples, dive, fly, strain, ready: true });
+/**
+ * Moves a slider for a while after `learning` from an easier view. Returns the GPU time each picture
+ * took, in ms, as on a phone, which can't measure that itself.
+ */
+async function slide({ tex, name, from, step, seconds, ...place }) {
+    const settings = (value) =>
+        engineSettings(
+            { julia: false, c: { x: 0, y: 0 }, iterations: 800, cutoff: 100 },
+            readFormula(tex, { [name]: { value } }),
+        );
+    const { gl, pace } = engine;
+    const { timer, spend } = pace;
+    const queries = [];
+    let value = from;
+    const play = async (by, ms) => {
+        for (const start = performance.now(); performance.now() - start < ms; await frame()) {
+            value += by;
+            engine.setFormula({ ...settings(value), animating: true });
+        }
+    };
+    pace.timer = null;
+    await play(1e-3, 2000);
+    engine.setFormula(settings(from));
+    engine.setView(place.x, place.y, place.zoom);
+    await settled();
+    pace.spend = (kind, ...args) => {
+        if (kind !== 'live') {
+            spend.call(pace, kind, ...args);
+            return;
+        }
+        const query = gl.createQuery();
+        gl.beginQuery(timer.TIME_ELAPSED_EXT, query);
+        spend.call(pace, kind, ...args);
+        gl.endQuery(timer.TIME_ELAPSED_EXT);
+        queries.push(query);
+    };
+    value = from;
+    await play(step, 1000 * seconds);
+    const took = [];
+    for (const query of queries) {
+        while (!gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE)) await frame();
+        took.push(gl.getQueryParameter(query, gl.QUERY_RESULT) / 1e6);
+    }
+    return took;
+}
+
+Object.assign(window, { engine, gestures, frame, show, settled, samples, dive, fly, strain, slide, ready: true });

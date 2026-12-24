@@ -4,8 +4,12 @@
 //
 // This part runs the show. Refiner makes the tiles, LivePicture draws formulas that are changing,
 // Compositor colours all that and puts it on screen, and Pace says how much of it fits in a frame.
+//
+// The GPU is only ever given work from within a frame, and there are none while the page is out of
+// sight. Phones forbid apps in the background to draw, and one that does it anyway too often gets no
+// more drawing done at all, not even after a reload, until somebody closes it.
 import { Compositor } from './compositor.js';
-import { getContext } from './gl.js';
+import { getContext, responds } from './gl.js';
 import { LivePicture } from './live.js';
 import { Pace } from './pace.js';
 import { DetailProbe } from './probes.js';
@@ -19,6 +23,7 @@ import { TILE, View } from './view.js';
 
 const SETTLE = 300; // ms after a value last changed that it counts as holding still
 const MERCY = 1500; // ms the browser gets to give the GPU back
+const WAKING = 3000; // ms after coming back into sight during which losing the GPU isn't our work's fault
 
 const nothing = () => {};
 
@@ -28,13 +33,21 @@ export class Engine {
      *   onView      the view has changed
      *   onFinished  a frame left nothing to improve
      *   onError     the formula can't be drawn
-     *   onGone      the browser took the GPU away for good; it takes a new canvas to go on
+     *   onLost      the browser took the GPU away, and may give it back
+     *   onGone      it didn't; it takes a new canvas to go on
      */
     constructor(
         canvas,
-        { size = null, onView = nothing, onFinished = nothing, onError = nothing, onGone = nothing } = {},
+        {
+            size = null,
+            onView = nothing,
+            onFinished = nothing,
+            onError = nothing,
+            onLost = nothing,
+            onGone = nothing,
+        } = {},
     ) {
-        Object.assign(this, { canvas, size, onView, onFinished, onError, onGone });
+        Object.assign(this, { canvas, size, onView, onFinished, onError, onLost, onGone });
         this.view = new View();
         this.motion = null; // set by Gestures: moves the view each frame, and says whether it did
         this.focus = [0, 0]; // where attention is, in pixels from the centre
@@ -47,16 +60,21 @@ export class Engine {
         this.moving = false;
         this.raf = 0;
         this.lost = false;
+        this.emptied = false; // whether it was, and everything on the GPU has to be made again
+        this.asleep = document.hidden; // nobody can see the page
+        this.wokeAt = -Infinity;
         this.disposed = false;
 
         this.look = ['Rainbow', 0.6];
         this.quality = 1;
 
         this.tick = this.tick.bind(this);
-        this.onLost = this.onLost.bind(this);
-        this.onRestored = this.onRestored.bind(this);
-        canvas.addEventListener('webglcontextlost', this.onLost);
-        canvas.addEventListener('webglcontextrestored', this.onRestored);
+        this.listeners = [
+            [canvas, 'webglcontextlost', (e) => this.handleLoss(e)],
+            [canvas, 'webglcontextrestored', () => this.handleReturn()],
+            [document, 'visibilitychange', () => this.handleVisibility()],
+        ];
+        this.listeners.forEach(([target, type, handler]) => target.addEventListener(type, handler));
         this.setup();
         this.observer = new ResizeObserver(() => this.resize());
         this.observer.observe(canvas);
@@ -81,26 +99,49 @@ export class Engine {
         this.refiner = new Refiner({ gl, view, small, pace, programs, references, tiles, survey });
         this.compositor = new Compositor({ gl, view, tiles, live: this.live });
         this.compositor.setLook(...this.look);
+        this.emptied = false;
+        this.responsive = this.asleep || responds(gl); // whether the GPU does what it's told
+        this.lost = !this.responsive;
     }
 
-    onLost(e) {
+    handleLoss(e) {
         e.preventDefault();
         this.lost = true;
-        this.pace.backOff();
-        this.waiting = setTimeout(() => {
-            if (this.lost && !this.disposed) this.onGone();
-        }, MERCY);
+        cancelAnimationFrame(this.raf);
+        this.raf = 0;
+        if (!this.asleep && performance.now() - this.wokeAt > WAKING) this.pace.backOff();
+        this.onLost();
+        this.awaitReturn();
     }
 
-    onRestored() {
-        this.lost = false;
+    awaitReturn() {
         clearTimeout(this.waiting);
-        this.setup();
+        if (this.lost && !this.asleep) this.waiting = setTimeout(() => this.onGone(), MERCY);
+    }
+
+    handleReturn() {
+        this.lost = false;
+        this.emptied = true;
+        clearTimeout(this.waiting);
+        this.wake();
+    }
+
+    handleVisibility() {
+        this.asleep = document.hidden;
+        cancelAnimationFrame(this.raf);
+        this.raf = 0;
+        this.awaitReturn();
+        if (this.asleep) return;
+        this.wokeAt = performance.now();
+        this.pace.forget();
+        this.resize();
         this.wake();
     }
 
     resize() {
         const { canvas, view } = this;
+        // phones try other sizes on a page they've just put away, to have pictures of it for later
+        if (this.asleep && canvas.width === view.width) return;
         const ratio = window.devicePixelRatio || 1;
         const [w, h] = this.size
             ? [this.size, this.size]
@@ -161,16 +202,21 @@ export class Engine {
     // ---- the frame ----
 
     wake() {
-        if (this.raf || this.disposed) return;
+        if (this.raf || this.disposed || this.asleep || this.lost) return;
         this.pace.start();
         this.raf = requestAnimationFrame(this.tick);
     }
 
     tick(now) {
         this.raf = 0;
-        if (this.disposed || this.lost) return;
+        if (this.disposed || this.lost || this.asleep) return;
         const gap = this.pace.tick(now, this.moving || !!this.scene?.live);
         try {
+            if (this.emptied) this.setup();
+            if (this.lost) {
+                this.onGone();
+                return;
+            }
             if (this.frame(now, gap)) this.raf = requestAnimationFrame(this.tick);
             else if (this.scene) this.pace.remember();
         } catch (error) {
@@ -181,12 +227,13 @@ export class Engine {
 
     /** Returns whether another frame is needed. */
     frame(now, gap) {
-        const { view, tiles, pace, survey, refiner, live, compositor } = this;
+        const { view, tiles, pace, survey, refiner, live, compositor, references } = this;
         tiles.frame++;
         this.moving = !!this.motion?.(gap);
         if (this.moving) this.onView();
 
         pace.collect(now);
+        references.collect();
         refiner.collect(now);
         live.collect();
         if (survey.collect() && this.scene && !this.scene.live) refiner.learn(this.scene, this.L);
@@ -195,7 +242,7 @@ export class Engine {
             this.next = createScene(this.settings, false);
             this.settleAt = 0;
         }
-        if (this.next && this.canShow(this.next)) this.adopt(now);
+        if (this.next && !this.isHalfway && this.canShow(this.next)) this.adopt(now);
         const { scene, moving } = this;
         if (!scene) return !!this.next;
 
@@ -205,7 +252,7 @@ export class Engine {
         this.L = Math.ceil(view.density + Math.log2(bias));
 
         const working = scene.live
-            ? live.draw(scene, tiles.frame)
+            ? live.draw(scene)
             : refiner.advance(now, scene, this.L, { focus: this.focus, zooming: this.zoomSpeed, moving });
         const complete = compositor.draw(now, scene, this.L, refiner.cap);
         pace.endFrame(now, scene, moving);
@@ -224,6 +271,15 @@ export class Engine {
         return [program, measure, compositor].map((p) => p.ready()).every(Boolean);
     }
 
+    /**
+     * Whether a scene with a changing value is still waiting to be seen. There's always a newer one by
+     * then, and if that took over at once, none would ever make it to the screen.
+     */
+    get isHalfway() {
+        const { scene, next, live, references } = this;
+        return !!scene?.live && next.live && !live.shows(scene) && references.serves(scene);
+    }
+
     /** Switches formulas, keeping the old picture underneath until the new one has dissolved in. */
     adopt(now) {
         const { scene, next } = this;
@@ -238,6 +294,7 @@ export class Engine {
 
     /** Draws it again right away. The canvas can be copied until the browser next shows it, and is empty after that. */
     redraw() {
+        if (!this.scene || this.lost || this.emptied || this.asleep) return;
         this.compositor.draw(performance.now(), this.scene, this.L, this.refiner.cap);
     }
 
@@ -273,13 +330,30 @@ export class Engine {
         return this.scene?.live ? this.live.detailMap() : this.survey.detailMap(this.L);
     }
 
+    /** What it's up to, for finding out later what went wrong. */
+    describe() {
+        const { view, scene, tiles, references, refiner, live, pace } = this;
+        const { width, height, zoom } = view;
+        return {
+            zoom,
+            size: [width, height],
+            moving: this.moving,
+            live: scene?.live && live.picture?.scale,
+            tiles: tiles.all.size,
+            orbit: references.current?.length,
+            iterations: refiner.cap,
+            typical: scene?.typical,
+            ...pace.describe(),
+        };
+    }
+
     dispose() {
         this.disposed = true;
         cancelAnimationFrame(this.raf);
+        clearTimeout(this.waiting);
         this.observer.disconnect();
         this.references.dispose();
-        this.canvas.removeEventListener('webglcontextlost', this.onLost);
-        this.canvas.removeEventListener('webglcontextrestored', this.onRestored);
+        this.listeners.forEach(([target, type, handler]) => target.removeEventListener(type, handler));
         // hand the memory back now rather than whenever the canvas gets collected
         this.gl.getExtension('WEBGL_lose_context')?.loseContext();
     }

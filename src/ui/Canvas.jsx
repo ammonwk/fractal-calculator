@@ -1,17 +1,60 @@
 import { useEffect, useRef, useState } from 'react';
 import { Engine } from '../engine/engine.js';
 import { Gestures } from '../engine/gestures.js';
+import { note } from '../trouble/diary.js';
+import { report } from '../trouble/report.js';
 import { Camera } from './camera.js';
 import { Veil } from './veil.js';
 
-const LIVES = 4; // canvases the browser may take the GPU from within a minute before we give up
+const LIVES = 4; // canvases the browser may take the GPU from within a minute before we stop trying by ourselves
+
+/** Why there's no picture, and whether a new canvas might help. */
+const FAILURES = {
+    unsupported: { text: 'JuliaScope needs WebGL2, which this browser doesn’t offer.' },
+    equation: { text: 'Your graphics driver couldn’t draw this equation. Try changing it a little.' },
+    heavy: { text: 'This got too much for your device’s graphics chip.', retry: true },
+    silent: {
+        text: (
+            <>
+                <b>Your browser has lost touch with the graphics chip.</b> It only gets it back by starting over: close
+                the browser app completely, then open this page again. You’ll be right where you left off.
+            </>
+        ),
+        retry: true,
+    },
+};
+
+function Failure({ kind, onRetry }) {
+    const { text, retry } = FAILURES[kind];
+    return (
+        <div role="alert" className="failure">
+            <p>{text}</p>
+            {retry && (
+                <button type="button" onClick={onRetry}>
+                    Try again
+                </button>
+            )}
+        </div>
+    );
+}
 
 /**
  * The drawing surface. The view lives in the engine rather than in React state: it moves every frame
  * and holds more digits than a number can. `onReady` hands out a Camera to move it with. It starts at
- * `initialView`, or without one, with the whole fractal.
+ * `initialView`, or without one, with the whole fractal. `onCutOff` is told when the GPU is gone, while
+ * there still is a camera to tell where we were.
  */
-export default function Canvas({ formula, initialView, colorScheme, relief, quality, onReady, onZoom, onGrab }) {
+export default function Canvas({
+    formula,
+    initialView,
+    colorScheme,
+    relief,
+    quality,
+    onReady,
+    onZoom,
+    onGrab,
+    onCutOff,
+}) {
     const canvasRef = useRef(null);
     const veilRef = useRef(null);
     const engineRef = useRef(null);
@@ -21,30 +64,43 @@ export default function Canvas({ formula, initialView, colorScheme, relief, qual
     // A browser short of memory or patience may take the GPU away for good. A new canvas gets a new start.
     const [life, setLife] = useState(0);
 
+    const startOver = () => {
+        lossesRef.current = [];
+        setFailure(null);
+        setLife((n) => n + 1);
+    };
+
     useEffect(() => {
         const canvas = canvasRef.current;
         let engine;
+        const fail = (kind) => {
+            setFailure(kind);
+            report(kind, engine?.describe());
+        };
         try {
             engine = new Engine(canvas, {
                 onView: () => onZoom(engine.view.zoom),
-                onError: () =>
-                    setFailure('Your graphics driver couldn’t draw this equation. Try changing it a little.'),
+                onError: (error) => {
+                    note('error', String(error).slice(0, 300));
+                    fail('equation');
+                },
+                onLost: () => {
+                    note('lost', { asleep: engine.asleep, awakeFor: Math.round(performance.now() - engine.wokeAt) });
+                    report('lost', engine.describe());
+                },
                 onGone: () => {
+                    note('gone');
+                    viewRef.current = camera.here();
+                    onCutOff();
                     const now = performance.now();
                     lossesRef.current = [...lossesRef.current.filter((t) => now - t < 60000), now];
-                    if (lossesRef.current.length >= LIVES) {
-                        setFailure(
-                            'This is too much for this device’s graphics chip. Try a simpler equation or fewer iterations.',
-                        );
-                        return;
-                    }
-                    viewRef.current = camera.here();
-                    setLife((n) => n + 1);
+                    if (lossesRef.current.length >= LIVES) fail('heavy');
+                    else setLife((n) => n + 1);
                 },
             });
         } catch (error) {
             console.error(error);
-            setFailure('JuliaScope needs WebGL2, which this browser doesn’t offer.');
+            fail('unsupported');
             return undefined;
         }
         const gestures = new Gestures(engine, canvas);
@@ -53,6 +109,7 @@ export default function Canvas({ formula, initialView, colorScheme, relief, qual
         engineRef.current = engine;
         camera.goTo(viewRef.current, formula?.julia);
         onReady(camera);
+        if (!engine.responsive) fail('silent');
         return () => {
             veil.dispose();
             gestures.dispose();
@@ -62,9 +119,15 @@ export default function Canvas({ formula, initialView, colorScheme, relief, qual
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [life]);
 
+    // a different equation deserves a new chance
+    const equation = formula?.ast;
+    useEffect(() => {
+        if (failure && FAILURES[failure].retry) startOver();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [equation]);
     useEffect(() => {
         if (!formula) return;
-        setFailure(null);
+        setFailure((kind) => (kind === 'equation' ? null : kind));
         engineRef.current?.setFormula(formula);
     }, [formula, life]);
     useEffect(() => engineRef.current?.setScheme(colorScheme), [colorScheme, life]);
@@ -80,11 +143,7 @@ export default function Canvas({ formula, initialView, colorScheme, relief, qual
                 aria-label="Fractal. Scroll to zoom, drag to move."
             />
             <canvas ref={veilRef} className="veil drawn" aria-hidden="true" />
-            {failure && (
-                <div role="alert" className="failure">
-                    {failure}
-                </div>
-            )}
+            {failure && <Failure kind={failure} onRetry={startOver} />}
         </div>
     );
 }

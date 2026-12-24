@@ -27,6 +27,7 @@ function fakeDb() {
                 return cursor([...found].sort((a, b) => way * (a[key] - b[key])));
             },
             project: () => cursor(found),
+            limit: (n) => cursor(found.slice(0, n)),
             toArray: async () => found,
         });
         return {
@@ -123,6 +124,16 @@ describe('the server', () => {
         for (let i = 0; i < 4; i++) await name();
         expect(await name()).toBe('Fractal');
         expect(nameImage).toHaveBeenCalledTimes(5);
+    });
+
+    it('keeps reports of trouble for whoever has the password', async () => {
+        const report = JSON.stringify({ reason: 'lost' });
+        expect((await post('/api/trouble', { report })).status).toBe(200);
+        await expectRefusal(await post('/api/trouble', { report: { $gt: '' } }), 400, 'Not a report');
+        await expectRefusal(await post('/api/trouble', { report: 'x'.repeat(50000) }), 400, 'Not a report');
+        await expectRefusal(await post('/api/admin/getTroubles', {}), 401, 'Unauthorized');
+        const { troubles } = await (await admin('getTroubles')).json();
+        expect(troubles.map((t) => t.report)).toEqual([report]);
     });
 
     it('serves the page at any address, and code to keep', async () => {

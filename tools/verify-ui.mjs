@@ -39,6 +39,7 @@ class FakeServer {
     constructor() {
         this.saved = null;
         this.failing = false;
+        this.reports = []; // the reasons given in reports of trouble
     }
 
     async handle(route) {
@@ -50,6 +51,10 @@ class FakeServer {
             return route.fulfill({ json: { id: ID } });
         }
         if (name === `loadFractal/${ID}`) return route.fulfill({ json: { encodedState: this.saved } });
+        if (name === 'trouble') {
+            this.reports.push(JSON.parse(request.postDataJSON().report).reason);
+            return route.fulfill({ json: {} });
+        }
         if (name === 'getFractalName') return route.fulfill({ json: { name: 'Neon Reef' } });
         return route.fulfill({ status: 404, json: { error: 'gone' } });
     }
@@ -335,11 +340,57 @@ const sections = {
         }
     },
 
+    /** Phones cut off apps that use the GPU in the background, and don't forgive easily. */
+    async background() {
+        const page = await visit();
+        await page.evaluate(() => {
+            window.drawn = 0;
+            const { prototype } = WebGL2RenderingContext;
+            for (const name of ['drawArrays', 'drawArraysInstanced', 'texStorage2D', 'texStorage3D', 'linkProgram']) {
+                const real = prototype[name];
+                prototype[name] = function (...args) {
+                    window.drawn++;
+                    return real.apply(this, args);
+                };
+            }
+            let away = false;
+            Object.defineProperty(document, 'hidden', { get: () => away });
+            window.putAway = (hidden) => {
+                away = hidden;
+                document.dispatchEvent(new Event('visibilitychange'));
+            };
+        });
+        await page.keyboard.press(' ');
+        await page.waitForTimeout(2500);
+        const quietly = async (name, act) => {
+            const before = await page.evaluate(() => window.drawn);
+            await act();
+            await page.waitForTimeout(2000);
+            report(name, (await page.evaluate(() => window.drawn)) === before);
+        };
+        await page.evaluate(() => window.putAway(true));
+        await quietly('nothing is drawn while the page is out of sight', async () => {});
+        await quietly('nor when it changes size', async () => {
+            await page.setViewportSize({ width: 800, height: 1280 });
+            await page.setViewportSize({ width: 1280, height: 800 });
+        });
+        await quietly('nor when the GPU is taken away', () =>
+            page.evaluate(() => engine.gl.getExtension('WEBGL_lose_context').loseContext()),
+        );
+        const { zoom } = await page.evaluate(() => ({ zoom: engine.view.zoom }));
+        await page.evaluate(() => window.putAway(false));
+        await eventually('it goes on where it was', () =>
+            page.evaluate((z) => !engine.lost && engine.presentable && Math.abs(engine.view.zoom - z) < 1e-9, zoom),
+        );
+    },
+
     /** Browsers may take the GPU away at any time, and phones do. */
     async losing() {
         const page = await visit();
         await zoomIn(page);
         const before = { at: await middle(page), zoom: await zoomOf(page) };
+        const isBack = async () =>
+            Math.abs((await zoomOf(page)) - before.zoom) < 1e-9 && distance(await middle(page), before.at) < 1e-9;
         const lose = async () => {
             await page.evaluate(() => {
                 window.lost = engine;
@@ -348,19 +399,32 @@ const sections = {
             await page.waitForFunction(() => engine !== window.lost && engine.presentable, null, { timeout: 6000 });
         };
         await lose();
-        report(
-            'a new canvas takes over at the same spot',
-            (await zoomOf(page)) === before.zoom && distance(await middle(page), before.at) < 1e-9,
-        );
-        await page.keyboard.press(' ');
-        await eventually('and can be flown', async () => (await zoomOf(page)) > before.zoom + 0.5);
-        await page.keyboard.press(' ');
+        report('a new canvas takes over at the same spot', await isBack());
         await lose();
         await lose();
         await lose().catch(() => null);
-        await eventually('it gives up when that keeps happening, and says so', async () =>
-            (await textOf(page, '.failure')).startsWith('This is too much'),
+        await eventually('when that keeps happening, it stops and says so', async () =>
+            (await textOf(page, '.failure')).startsWith('This got too much'),
         );
+        report('having told the server', server.reports.includes('lost') && server.reports.includes('heavy'));
+        await page.click('.failure button');
+        await eventually('trying again brings it back', async () => (await isBack()) && !(await page.$('.failure')));
+
+        // a GPU that takes orders and does nothing
+        await page.evaluate(() => {
+            window.lost = engine;
+            WebGL2RenderingContext.prototype.readPixels = () => {};
+            engine.gl.getExtension('WEBGL_lose_context').loseContext();
+        });
+        await eventually('one that has gone silent is found out', async () =>
+            (await textOf(page, '.failure')).startsWith('Your browser has lost touch'),
+        );
+        await page.reload();
+        await page.waitForFunction(() => window.engine?.presentable);
+        report('and the next visit goes on from there', await isBack());
+        await page.reload();
+        await page.waitForFunction(() => window.engine?.presentable);
+        report('but only once', (await zoomOf(page)) < 1);
     },
 
     async addresses() {

@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSharedId, visit } from '../address.js';
 import { loadFractal, randomFractalId } from '../api.js';
 import { DEFAULT_FRACTAL } from '../fractal.js';
+import { interrupted } from '../trouble/place.js';
 import Editor from './Editor.jsx';
 import { Spinner } from './parts.jsx';
 import './ui.css';
@@ -11,11 +12,16 @@ const START = { id: null, saved: DEFAULT_FRACTAL };
 /** Shows whichever fractal the address says. The editor stays put from one to the next. */
 export default function App() {
     const id = useSharedId();
-    const [shown, setShown] = useState(id ? null : START);
+    const [shown, setShown] = useState(() => (interrupted ? { id, saved: interrupted } : id ? null : START));
+    const settled = useRef(!!interrupted); // whether what's shown is right already
     const [drawing, setDrawing] = useState(false); // from the pool of random ones
     const [problem, setProblem] = useState(null);
 
     useEffect(() => {
+        if (settled.current) {
+            settled.current = false;
+            return undefined;
+        }
         if (!id) {
             setShown(START);
             return undefined;

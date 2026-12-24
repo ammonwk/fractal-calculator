@@ -160,6 +160,24 @@ body {
     visibility: visible;
     transition: none;
 }
+.failure p {
+    margin: 0;
+}
+.failure b {
+    display: block;
+    margin-bottom: 4px;
+}
+.failure button {
+    margin-top: 14px;
+    height: max(36px, var(--reach));
+    padding: 0 16px;
+    border-radius: 10px;
+    background: var(--blue);
+    font-weight: 600;
+}
+.failure button:hover {
+    background: var(--blue-more);
+}
 .failure {
     position: absolute;
     top: 50%;
