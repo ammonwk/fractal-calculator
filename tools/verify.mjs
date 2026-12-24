@@ -6,6 +6,7 @@
 //           without a single pixel changing
 //   dive    frames caught in the middle of a dive must look like the same view drawn at leisure. The
 //           centres dived at are the hardest there are: spirals that take thousands of steps to unwind
+//   strain  a formula many times heavier than the last one mustn't flood the GPU, or phones cut it off
 //   flight  left to itself, a dive must keep going with detail in the middle of the screen all along
 //
 // Needs Chrome. The canvas runs headless, so nothing appears.
@@ -102,6 +103,12 @@ for (const c of DIVES) {
     await page.close();
     const worst = Math.max(...seen.map((s) => s.wrong));
     report(worst < 0.15, `dive: ${c.name}`, `${seen.map((s) => `2^${s.zoom.toFixed(0)}: ${(100 * s.wrong).toFixed(1)}%`).join(', ')} of the screen off`);
+}
+
+{
+    const page = await open(), worst = await page.evaluate((x) => window.strain(x), { tex: '\\sin\\left(z^a+c\\right)', params: { a: 3.201 }, x: '-1.16182449', y: '-0.00589416', zoom: 2.048 });
+    await page.close();
+    report(worst < 150, 'strain: sin(z^3.201+c)', `longest frame ${worst.toFixed(0)} ms of GPU work`);
 }
 
 for (const [name, c] of [['home', CASES[0]], ['default', { ...CASES[4], x: '-0.7', y: '0.12', zoom: 0 }], ['sine', { tex: '\\sin\\left(z^2+c\\right)', x: '0', y: '0', zoom: -1 }]]) {

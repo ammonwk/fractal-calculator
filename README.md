@@ -77,7 +77,7 @@ npm run dev
 
 ```bash
 npm test          # maths, parsing, saved fractals
-npm run verify    # drives the real GPU: samples against exact arithmetic, sliding, dives and the autopilot
+npm run verify    # drives the real GPU: samples against exact arithmetic, sliding, dives, the autopilot, heavy formulas
 ```
 
 `verify` needs Chrome installed.

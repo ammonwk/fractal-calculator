@@ -62,6 +62,7 @@ function FractalEditor({ initial: saved, onLoadFractal }) {
     const handleReady = useCallback((engine, gestures) => {
         engineRef.current = engine;
         gesturesRef.current = gestures;
+        setDiving(false);
         if (import.meta.env.DEV) Object.assign(window, { engine, gestures });
     }, []);
 
@@ -115,14 +116,6 @@ function FractalEditor({ initial: saved, onLoadFractal }) {
         }
     };
 
-    useEffect(() => {
-        // a click or drag on the picture ends a continuous zoom
-        const canvas = engineRef.current?.canvas;
-        const end = () => setDive(0);
-        canvas?.addEventListener('pointerdown', end);
-        return () => canvas?.removeEventListener('pointerdown', end);
-    }, [setDive]);
-
     return (
         <div className="relative-container">
             <TopBar />
@@ -138,6 +131,7 @@ function FractalEditor({ initial: saved, onLoadFractal }) {
                     setJuliaParam={setJuliaParam}
                     onReady={handleReady}
                     onView={handleView}
+                    onGrab={() => setDive(0)}
                 />
             </div>
             <Controls

@@ -336,3 +336,9 @@ describe('coming to rest for a dive', () => {
         expect(program(DEFAULT_FRACTAL.input, { a: 0 }, { specialize: false }).shape).toBe(program(DEFAULT_FRACTAL.input, { a: 0.4 }, { specialize: false }).shape);
     });
 });
+
+it('knows that some formulas are far heavier than others', () => {
+    expect(program('z^2+c').weight).toBe(1);
+    expect(program('\\sin\\left(z^a+c\\right)', { a: 3.201 }).weight).toBeGreaterThan(6);
+    expect(program('z^2+c+\\sin\\left(c\\right)').weight).toBeLessThan(1.3);      // what only involves c is computed once
+});

@@ -102,5 +102,26 @@ window.fly = async ({ speed, seconds, ...rest }) => {
     gestures.setDrive(0);
     return { seen, from, to: engine.view.zoom };
 };
+/**
+ * Opens a formula the way a fast phone would: no way to time the GPU, and a high speed remembered from
+ * something easier. Returns the most GPU time any frame's work took, in ms. Phones cut off whoever overdoes it.
+ */
+window.strain = async (what) => {
+    const { gl } = engine, timer = gl.getExtension('EXT_disjoint_timer_query_webgl2'), asked = [], took = [], { iterate } = engine;
+    engine.timer = null;
+    Object.assign(engine.rates, { direct: 20000, delta: 4000 });
+    let frameId = -1;
+    engine.iterate = (...args) => {
+        const query = gl.createQuery();
+        gl.beginQuery(timer.TIME_ELAPSED_EXT, query);
+        try { return iterate.apply(engine, args); } finally { gl.endQuery(timer.TIME_ELAPSED_EXT); asked.push([query, frameId = engine.frameId]); }
+    };
+    await window.show(what);
+    for (const [query, id] of asked) {
+        while (!gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE)) await frame();
+        took[id] = (took[id] || 0) + gl.getQueryParameter(query, gl.QUERY_RESULT) / 1e6;
+    }
+    return Math.max(...took.filter(Boolean));
+};
 window.ready = true;
 </script>

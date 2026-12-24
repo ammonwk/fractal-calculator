@@ -41,7 +41,9 @@ float overshoot(vec2 z, float before) {
 }
 `;
 
-const IO = (live) => (live ? `
+const IO = (live) => `
+uniform int u_pass;       // how many times this block has been drawn; 0 starts it
+` + (live ? `
 layout(location = 0) out uvec2 o_raw;
 void finish(uint status, int n, float part) { o_raw = uvec2(uint(n) | (status << 28), floatBitsToUint(part)); }
 ` : `
@@ -51,6 +53,10 @@ layout(location = 1) out uvec4 o_s1;
 layout(location = 2) out uvec2 o_s2;
 // State alternates between two textures. A finished sample is copied across once so both hold it,
 // then never drawn again; when a block draws nothing, it's done.
+// Every sample carries the stamp of the job it belongs to. A GPU under pressure may drop work; what is
+// left behind from an earlier job is then recognised, and started over, instead of passing for this one's.
+uniform int u_stamp;
+#define STAMPED(st) ((st) | uint(u_stamp) << 3)
 uniform usampler2DArray u_known;   // a tile being refined starts from what it already resolved
 uniform ivec3 u_knownAt;
 bool known(ivec2 p) {
@@ -60,8 +66,8 @@ bool known(ivec2 p) {
   uvec2 v = texelFetch(u_known, u_knownAt + ivec3(q, 0), 0).xy;
   if (v.x >> 28 != ESCAPED && v.x >> 28 != INSIDE) return false;
   o_s0 = uvec4(floatBitsToUint(float(v.y & 1023u) / 1024.0), 0, 0, 0);
-  o_s1 = uvec4(0, 0, v.x & 0x0fffffffu, v.x >> 28);
-  o_s2 = uvec2(0);
+  o_s1 = uvec4(0, 0, v.x & 0x0fffffffu, STAMPED(v.x >> 28));
+  o_s2 = uvec2(0, u_pass);
   return true;
 }
 #define SETTLED(st, p) if (st != RUN) { \\
@@ -79,7 +85,6 @@ uniform vec2 u_org;       // position of its first sample
 uniform float u_dx;       // spacing between samples
 uniform int u_steps, u_maxIter;   // iterations to advance by now, and to give up at
 uniform float u_R2;
-uniform int u_pass;       // how many times this block has been drawn; 0 starts it
 #define u_init (u_pass == 0)
 `;
 
@@ -94,10 +99,11 @@ void main() {
   int n = 0;
   uint status = RUN;
   float before = 0.0;
-  ${live ? '' : `if (u_init) { if (known(px - u_slot)) return; }
+  ${live ? '' : `uvec4 b = texelFetch(u_s1, px, 0);
+  if (u_init || b.w >> 3 != uint(u_stamp)) { if (known(px - u_slot)) return; }
   else {
-    uvec4 a = texelFetch(u_s0, px, 0), b = texelFetch(u_s1, px, 0);
-    status = b.w;
+    uvec4 a = texelFetch(u_s0, px, 0);
+    status = b.w & 7u;
     SETTLED(status, px)
     z = uintBitsToFloat(a.xy); zs = uintBitsToFloat(a.zw); n = int(b.z);
   }`}
@@ -124,7 +130,7 @@ void main() {
   float part = status == ESCAPED ? 1.0 - overshoot(z, lnmag(last)) : 0.0;
   ${live ? 'finish(status, status == ESCAPED ? n - 1 : n, part);' : `
   if (status == ESCAPED) { z.x = part; n--; }
-  o_s0 = uvec4(floatBitsToUint(z), floatBitsToUint(zs)); o_s1 = uvec4(0, 0, n, status); o_s2 = uvec2(0, u_pass);`}
+  o_s0 = uvec4(floatBitsToUint(z), floatBitsToUint(zs)); o_s1 = uvec4(0, 0, n, STAMPED(status)); o_s2 = uvec2(0, u_pass);`}
 }`;
 }
 
@@ -176,10 +182,11 @@ void main() {
   uint status = RUN;
   w = ${j ? 'pos; m = u_fromZ.x' : 'vec2(0.0)'};
   E = u_scale;
-  ${live ? '' : `if (u_init) { if (known(px - u_slot)) return; }
+  ${live ? '' : `uvec4 b = texelFetch(u_s1, px, 0);
+  if (u_init || b.w >> 3 != uint(u_stamp)) { if (known(px - u_slot)) return; }
   else {
-    uvec4 a = texelFetch(u_s0, px, 0), b = texelFetch(u_s1, px, 0);
-    status = b.w;
+    uvec4 a = texelFetch(u_s0, px, 0);
+    status = b.w & 7u;
     SETTLED(status, px)
     uvec2 q = texelFetch(u_s2, px, 0).xy;
     w = uintBitsToFloat(a.xy); ws = uintBitsToFloat(a.zw);
@@ -306,7 +313,7 @@ void main() {
   float part = status == ESCAPED ? 1.0 - overshoot(z, lnmag(last)) : 0.0;
   ${live ? 'finish(status, status == ESCAPED ? n - 1 : n, part);' : `
   if (status == ESCAPED) { w.x = part; n--; }
-  o_s0 = uvec4(floatBitsToUint(w), floatBitsToUint(ws)); o_s1 = uvec4(E, m, n, status); o_s2 = uvec2(Es, status == RUN ? turns : u_pass);`}
+  o_s0 = uvec4(floatBitsToUint(w), floatBitsToUint(ws)); o_s1 = uvec4(E, m, n, STAMPED(status)); o_s2 = uvec2(Es, status == RUN ? turns : u_pass);`}
 }`;
 }
 
@@ -315,13 +322,15 @@ void main() {
 //   y: fraction (10 bits) | log2 of the gradient (11 bits) | its direction (11 bits)
 export const measureShader = (live) => `${HEAD}${STATUS}
 uniform ivec2 u_from, u_to, u_size;
+${live ? '' : 'uniform int u_stamp;'}
 ${live ? 'uniform usampler2D u_raw;' : 'uniform usampler2D u_s0, u_s1;'}
 layout(location = 0) out uvec2 o_value;
 uint status(ivec2 p, out int n, out float part) {
   ${live ? `uvec2 r = texelFetch(u_raw, p, 0).xy;
   n = int(r.x & 0x0fffffffu); part = uintBitsToFloat(r.y); return r.x >> 28;`
         : `uvec4 b = texelFetch(u_s1, p, 0);
-  n = int(b.z); part = uintBitsToFloat(texelFetch(u_s0, p, 0).x); return b.w;`}
+  n = int(b.z); part = uintBitsToFloat(texelFetch(u_s0, p, 0).x);
+  return b.w >> 3 == uint(u_stamp) ? b.w & 7u : RUN;`}
 }
 int n0; float f0;
 vec2 toward(ivec2 p) {          // (difference, whether usable)
