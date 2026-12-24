@@ -68,7 +68,7 @@ app.use(cors(corsOptions));
 
 // Middleware
 app.use(express.json({ limit: '10mb' }));
-app.use(express.static('public'));
+app.use(express.static('public', { index: false })); // the page itself needs the nonce below
 
 // Serve index.html with nonce injection
 app.get('/', (req, res) => {
@@ -112,9 +112,7 @@ const client = new MongoClient(mongoUri);
             console.log(`Listening on port ${port}`);
         });
     } catch (ex) {
-        console.log(
-            `Unable to connect to database with ${mongoUri} because [${ex.message}]`
-        );
+        console.log(`Unable to connect to the database because [${ex.message}]`);
         process.exit(1);
     }
 })();
@@ -270,15 +268,30 @@ app.get('/api/randomFractal', async (req, res) => {
     }
 });
 
-// Simple authentication middleware for admin routes
+// Admin routes need the adminPassword from dbConfig.json. Without one set, nobody gets in.
+if (!config.adminPassword) console.warn('No adminPassword in dbConfig.json: admin routes are closed.');
+
+const digest = (text) => crypto.createHash('sha256').update(text).digest();
+
 const authenticateAdmin = (req, res, next) => {
     const { password } = req.body;
-    if (password === 'code82094') {
+    // comparing digests takes the same time however much of a guess is right
+    if (config.adminPassword && typeof password === 'string' && crypto.timingSafeEqual(digest(password), digest(config.adminPassword))) {
         next();
     } else {
         res.status(401).json({ error: 'Unauthorized' });
     }
 };
+
+// Ten wrong passwords per address, then a quarter of an hour's wait.
+app.use('/api/admin', rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 10,
+    skipSuccessfulRequests: true,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many attempts' },
+}));
 
 // API route to get all fractals for admin
 app.post('/api/admin/getAllFractals', authenticateAdmin, async (req, res) => {
@@ -421,7 +434,7 @@ app.post('/api/getFractalName', fractalNameRateLimiter, async (req, res) => {
         });
 
         const genAI = new GoogleGenerativeAI(config.geminiKey);
-        const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" });
+        const model = genAI.getGenerativeModel({ model: "gemini-flash-lite-latest" });
 
         const result = await model.generateContent([
             "Give this fractal a one to three word name roughly describing it, probably ending in Fractal or something of the sort. Try to make it creative but memorable and elegant, and avoid the word 'rainbow.' Reply with just that name, nothing else.",

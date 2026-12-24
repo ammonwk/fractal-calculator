@@ -29,6 +29,7 @@
   "devDependencies": {
     "@playwright/test": "^1.42.1",
     "@types/node": "^20.11.30",
+    "geoip-lite": "^1.4.10",
     "playwright": "^1.42.1"
   }
 }
