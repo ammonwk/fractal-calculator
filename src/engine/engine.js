@@ -4,7 +4,7 @@
 import { compileFormula, evalTrees } from './formula.js';
 import { deltaCode } from './codegen.js';
 import { Program, framebuffer, getContext, texture } from './gl.js';
-import { BEST_FRAGMENT, DETAIL_FRAGMENT, PROBE_FRAGMENT, SHARES, STATS_BITS, STATS_FRAGMENT, SUMMIT_FRAGMENT, SUMMIT_TILES, answers, ask } from './probes.js';
+import { DETAIL_FRAGMENT, PROBE_FRAGMENT, SHARES, STATS_BITS, STATS_FRAGMENT, answers, ask } from './probes.js';
 import { ANIMATED, SCHEMES, SHADE_FRAGMENT, SHADE_VERTEX } from './palettes.js';
 import { References } from './references.js';
 import { COMPOSE_FRAGMENT, COMPOSE_VERTEX, QUAD_VERTEX, deltaShader, directShader, measureShader } from './shaders.js';
@@ -101,10 +101,6 @@ export class Engine {
         this.statsFbo = framebuffer(gl, [{ tex: this.statsTex }]);
         this.statsQueue = [];
         this.statsReads = [];
-        this.summitTex = texture(gl, 'rgba32ui', SUMMIT_TILES, 1);
-        this.bestTex = texture(gl, 'rgba32ui', 1, 1);
-        this.summitFbo = framebuffer(gl, [{ tex: this.summitTex }]);
-        this.bestFbo = framebuffer(gl, [{ tex: this.bestTex }]);
         this.probeFbo = framebuffer(gl, [{ tex: texture(gl, 'rgba32ui', 256, 256) }]);
         this.detailReads = [];
 
@@ -112,8 +108,6 @@ export class Engine {
         this.measureLive = new Program(gl, QUAD_VERTEX, measureShader(true));
         this.shade = new Program(gl, SHADE_VERTEX, SHADE_FRAGMENT);
         this.stats = new Program(gl, QUAD_VERTEX, STATS_FRAGMENT);
-        this.summit = new Program(gl, QUAD_VERTEX, SUMMIT_FRAGMENT);
-        this.best = new Program(gl, QUAD_VERTEX, BEST_FRAGMENT);
         this.detail = new Program(gl, QUAD_VERTEX, DETAIL_FRAGMENT);
         this.probe = new Program(gl, QUAD_VERTEX, PROBE_FRAGMENT);
         this.composer = new Program(gl, COMPOSE_VERTEX, COMPOSE_FRAGMENT);
@@ -617,7 +611,6 @@ export class Engine {
         }
         this.readDetail();
         this.readLiveDetail();
-        this.readSummit();
         this.readStats();
     }
 
@@ -827,62 +820,6 @@ export class Engine {
             map.clear();
         }
         return null;
-    }
-
-    /**
-     * Look for somewhere worth diving to near `near` (pixels from the centre, y down). The answer
-     * arrives a few frames later in `this.found` as {view, x, y}, positioned in that earlier view.
-     */
-    seek(near) {
-        const { gl, view, scene } = this;
-        if (this.seeking || !scene || scene.live || !this.summit.ready() || !this.best.ready() || !this.probe.ready()) return;
-        const level = this.levels.get(this.L - 1);
-        if (!level || !this.near(level)) return;
-        const g = this.range(level), tiles = [];
-        for (let y = g.y0; y <= g.y1; y++) for (let x = g.x0; x <= g.x1; x++) {
-            const t = level.tiles.get(tileKey(x, y));
-            if (t && t.slot >= 0) tiles.push({ t, x: (x * TILE - g.cx) / g.r - near[0], y: (y * TILE - g.cy) / g.r + near[1] });
-        }
-        if (tiles.length < 4) return;
-        const middle = TILE / 2 / g.r;
-        tiles.sort((a, b) => Math.hypot(a.x + middle, a.y + middle) - Math.hypot(b.x + middle, b.y + middle)).splice(SUMMIT_TILES);
-        const at = new Int32Array(4 * SUMMIT_TILES), place = new Float32Array(2 * SUMMIT_TILES);
-        tiles.forEach(({ t, x, y }, i) => { const s = this.slotAt(t.slot); at.set([s.x + 1, s.y + 1, s.layer, 0], 4 * i); place.set([x / view.height, y / view.height], 2 * i); });
-        gl.bindVertexArray(this.vao);
-        gl.disable(gl.BLEND);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, this.summitFbo);
-        gl.viewport(0, 0, SUMMIT_TILES, 1);
-        this.summit.use({ u_values: this.values, u_at: at, u_place: place, u_step: 1 / g.r / view.height, u_target: 250 + 45 * Math.max(0, view.zoom), u_rect: [-1, -1, (2 * tiles.length) / SUMMIT_TILES, 2] });
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, this.bestFbo);
-        gl.viewport(0, 0, 1, 1);
-        this.best.use({ u_stats: this.summitTex, u_count: tiles.length, u_rect: [-1, -1, 2, 2] });
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, this.probeFbo);
-        this.probe.use({ u_stats: this.bestTex, u_index: 0, u_rect: [-1, -1, 2, 2] });
-        const queries = ask(gl, 17, (k) => this.probe.set({ u_bit: k }));
-        this.seeking = { queries, tiles, near, r: g.r, view: view.copy() };
-    }
-
-    readSummit() {
-        const s = this.seeking, bits = s && answers(this.gl, s.queries);
-        if (!bits) return;
-        this.seeking = null;
-        const v = bits.reduce((sum, bit, k) => sum + (bit ? 2 ** k : 0), 0);
-        const tile = s.tiles[(v >> 8) & 255], i = v & 255;
-        if (v >> 16 && tile) this.found = { view: s.view, x: tile.x + s.near[0] + ((i % 15) * 8 + 8) / s.r, y: -(tile.y - s.near[1] + (Math.floor(i / 15) * 8 + 8) / s.r) };
-    }
-
-    /** True once it's certain that no detail is in view. */
-    get barren() { const map = this.detailMap(); return !!map && map.size > 12 && ![...map.values()].some((b) => b.rough); }
-
-    /** Where a point given in pixels of an earlier view is now, in pixels from the centre, y down. */
-    carry({ view: then, x, y }) {
-        const { view } = this, P = Math.max(view.P, then.P), up = (v, from) => v << BigInt(P - from), k = 2 ** Math.min(60, view.density - then.density);
-        return [
-            x * k + toDouble(up(then.x, then.P) - up(view.x, view.P), P, view.density),
-            y * k - toDouble(up(then.y, then.P) - up(view.y, view.P), P, view.density),
-        ];
     }
 
     // Keep what's on screen as a backdrop.

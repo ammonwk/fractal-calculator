@@ -12,7 +12,7 @@ JuliaScope is a high-performance web application for exploring and visualizing m
 
 - **Endless zoom**: any formula, to any depth your patience allows. 10³⁰⁰ is comfortable; detail there is computed exactly, not guessed
 - **LaTeX to GLSL compilation**: type an equation, get a GPU program
-- **Dive forever**: press ∞ and it flies on by itself, steering towards the interesting parts
+- **Dive forever**: press ∞ and it flies on by itself. It scouts ahead for places that stay full of detail and look unlike what it has just shown you; point with the mouse to turn it
 - **Live variables and Julia sets**: drag or animate a parameter and the picture follows
 - **Sharing**: a link reproduces the exact spot, however deep
 
@@ -27,7 +27,10 @@ src/engine/            the renderer; no React, no dependencies
 ├─ shaders.js          iterate → measure → shade → compose
 ├─ engine.js           tiles, scheduling, compositing
 ├─ probes.js           asking the GPU questions without stalling
-├─ gestures.js         mouse, touch, keyboard, dives
+├─ gestures.js         mouse, touch, keyboard
+├─ pilot.js            flies hands-off dives smoothly along the scouted route
+├─ scout.js            picks that route: previews the zoom into many points, off the main thread
+├─ field.js            escape counts on the CPU at any depth, for the scout
 └─ palettes.js         colour
 src/components/        the interface around it
 service/               Express + MongoDB, for saved fractals
@@ -74,7 +77,7 @@ npm run dev
 
 ```bash
 npm test          # maths, parsing, saved fractals
-npm run verify    # drives the real GPU: samples against exact arithmetic, sliding, and frames caught mid-dive
+npm run verify    # drives the real GPU: samples against exact arithmetic, sliding, dives and the autopilot
 ```
 
 `verify` needs Chrome installed.

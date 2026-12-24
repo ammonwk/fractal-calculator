@@ -79,33 +79,3 @@ void main() {
   if (((texelFetch(u_stats, ivec2(u_index, 0), 0).x >> u_bit) & 1u) == 0u) discard;
   o = uvec4(1);
 }`;
-
-// The most promising sample to dive towards: near where we're heading, with an iteration count that
-// suits the depth. Low counts are empty space; the highest are dust that takes forever and looks like
-// noise; between them are the spirals and miniatures. One pixel per tile, then one for the best of
-// them: weight (16 bits, always odd) | tile (8 bits) | sample (8 bits).
-export const SUMMIT_TILES = 120;
-export const SUMMIT_FRAGMENT = `${HEAD}${STATUS}
-uniform usampler2DArray u_values;
-uniform ivec4 u_at[${SUMMIT_TILES}];     // x, y, layer, unused
-uniform vec2 u_place[${SUMMIT_TILES}];   // tile corner relative to where we're heading, in screen heights
-uniform float u_step, u_target;
-layout(location = 0) out uvec4 o;
-void main() {
-  int k = int(gl_FragCoord.x);
-  uint best = 0u;
-  for (int i = 0; i < 225; i++) {
-    ivec2 q = ivec2(i % 15, i / 15) * 8 + 8;
-    uvec2 v = texelFetch(u_values, ivec3(u_at[k].xy + q, u_at[k].z), 0).xy;
-    if (v.x >> 28 != ESCAPED) continue;
-    float n = float(v.x & 0x0fffffffu), d = length(u_place[k] + vec2(q) * u_step);
-    float w = 3.0 * min(n / u_target, 1.0) - 1.5 * max(0.0, log2(n / u_target) - 0.6) - 4.0 * d;
-    best = max(best, ((uint(clamp((w + 12.0) * 4000.0, 1.0, 65534.0)) | 1u) << 16) | (uint(k) << 8) | uint(i));
-  }
-  o = uvec4(best, 0, 0, 0);
-}`;
-export const BEST_FRAGMENT = `${HEAD}
-uniform usampler2D u_stats;
-uniform int u_count;
-layout(location = 0) out uvec4 o;
-void main() { uint b = 0u; for (int i = 0; i < u_count; i++) b = max(b, texelFetch(u_stats, ivec2(i, 0), 0).x); o = uvec4(b, 0, 0, 0); }`;

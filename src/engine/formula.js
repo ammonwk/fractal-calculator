@@ -71,6 +71,8 @@ export function compileFormula(ast, params = {}, { specialize = true, julia = nu
     // `sym` identifies how a constant was produced, so equal expressions share a slot and the
     // program's shape stays the same when only the variable's value changes.
     function constant(value, real, sym) {
+        // terms a variable has switched off needn't be computed, once it holds still
+        if (specialize && value[0] === 0 && value[1] === 0) { sym = 'n0,0'; real = true; }
         const key = `K|${sym}`;
         if (seen.has(key)) return seen.get(key);
         consts.push({ value, real });
@@ -98,6 +100,7 @@ export function compileFormula(ast, params = {}, { specialize = true, julia = nu
         }
         if (op === 'mul') {
             if (a === b) return push({ op: 'sqr', a, dep: nodes[a].dep });
+            if (specialize && (isNum(a, 0) || isNum(b, 0))) return num(0);
             if (isNum(a, 1)) return b;
             if (isNum(b, 1)) return a;
             if (isNum(a, -1)) return unary('neg', b);

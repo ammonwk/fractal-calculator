@@ -1,5 +1,6 @@
 // What a saved fractal is, and how to read one, including those saved before deep zoom existed.
 import { compileFormula } from './engine/formula.js';
+import { jet } from './engine/jets.js';
 import { parse } from './components/EquationParser/parsing.jsx';
 import { tokenize } from './components/EquationParser/tokenizing.jsx';
 import { recoverLatex } from './recover.js';
@@ -51,6 +52,26 @@ export function restored(fractal) {
     } catch {
         try { return { ...fractal, input: recoverLatex(fractal.equation) }; } catch { return { ...fractal, input: fractal.input ?? '' }; }
     }
+}
+
+/**
+ * Where playing variables had best come to rest for a dive, as {name: value}. Tiny copies of the set,
+ * which make for the richest dives by far, only form when orbits start where the formula folds the
+ * plane (f'(0) = 0). If a playing variable passes through 0 and that would do it, 0 is the place.
+ */
+export function restForDive(latex, variables) {
+    const folds = (vars) => {
+        try {
+            const { ast, params } = readFormula(latex, vars);
+            return Math.hypot(...jet(compileFormula(ast, params), [0, 0], [0.31, 0.17]).z) < 1e-9;
+        } catch { return false; }
+    };
+    if (folds(variables)) return {};
+    const name = Object.keys(variables).find((k) => {
+        const v = variables[k];
+        return v.isPlaying && Number(v.min) <= 0 && Number(v.max) >= 0 && folds({ ...variables, [k]: { ...v, value: 0 } });
+    });
+    return name ? { [name]: 0 } : {};
 }
 
 /** Engine settings for a saved fractal's formula. */

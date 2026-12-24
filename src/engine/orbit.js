@@ -70,7 +70,8 @@ export class OrbitBuilder {
         }
     }
 
-    finish() {
+    /** The orbit and its table of jumps, packed for the GPU or, without `pack`, as plain doubles. */
+    finish(pack = true) {
         const { program, log2dc } = this.job, { parts } = this;
         const total = this.length;
         const orbit = new Float32Array(4 * total), ab = program.simple || !program.analytic ? null : new Float32Array(4 * total);
@@ -105,7 +106,9 @@ export class OrbitBuilder {
             info.push({ start: base, end: base + last, loop: p.loop < 0 ? -1 : base + p.loop, escaped: p.escaped });
             base += n;
         }
-        const bla = table ? buildTable(level, total, log2dc) : emptyTable();
+        const levels = table ? mergeSteps(level, total, log2dc) : [];
+        if (!pack) return { levels, single: table ? level : null, parts: info, total };
+        const bla = levels.length > FIRST_LEVEL ? packTable(levels) : emptyTable();
         if (bla.first) for (let j = 0; j < bla.first.length; j++) orbit[4 * (1 + (j << FIRST_LEVEL)) + 3] = bla.first[j];
         delete bla.first;
         return { orbit, ab, rare: new Float32Array(rare.length ? rare : 12), bla, parts: info, total };
@@ -178,7 +181,7 @@ const ZERO_FE = { m: [0, 0], e: -Infinity };
 const emptyTable = () => ({ coef: new Float32Array(4), square: new Float32Array(4), meta: new Float32Array(4), offsets: [], top: 0 });
 
 // Merge neighbouring steps pairwise: level k holds jumps of 2^k iterations starting at 1 + j 2^k.
-function buildTable(l0, total, log2dc) {
+function mergeSteps(l0, total, log2dc) {
     let count = total - 1;                   // steps starting at index 1..total-1
     let cur = {
         n: count,
@@ -232,8 +235,11 @@ function buildTable(l0, total, log2dc) {
         levels.push(next);
         cur = next;
     }
+    return levels;
+}
+
+function packTable(levels) {
     const top = levels.length - 1;
-    if (top < FIRST_LEVEL) return emptyTable();
     let size = 0;
     const offsets = new Array(FIRST_LEVEL).fill(0);
     // one unusable entry after each level, so looking past its end finds nothing

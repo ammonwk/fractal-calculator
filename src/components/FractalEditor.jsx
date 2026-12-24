@@ -7,10 +7,11 @@ import ZoomReadout from './Controls/ZoomReadout';
 import { saveFractalState } from './services/FractalService';
 import ShareModal from './Controls/ShareModal';
 import RightSideBar from './Controls/RightSideBar';
-import { HOME_VIEW, readFormula, restored, savedView } from '../fractal.js';
+import { HOME_VIEW, readFormula, restForDive, restored, savedView } from '../fractal.js';
 
 // Past this depth (octaves) an animating variable would whip the picture around, so zooming pauses it.
 const CALM_DEPTH = 3;
+const GLIDE = 1100;              // ms for a playing variable to come to rest when a dive starts
 
 function FractalEditor({ initial: saved, onLoadFractal }) {
     const [initial] = useState(() => restored(saved));      // each fractal gets an editor of its own
@@ -47,14 +48,16 @@ function FractalEditor({ initial: saved, onLoadFractal }) {
         ...reading, julia: isJuliaSet, c: [juliaParam.x, juliaParam.y], iterations, cutoff, animating,
     }, [reading, isJuliaSet, juliaParam, iterations, cutoff, animating]);
 
+    const pauseVariables = useCallback(() => {
+        setVariables((vars) => (Object.values(vars).some((v) => v.isPlaying) ? Object.fromEntries(Object.entries(vars).map(([k, v]) => [k, { ...v, isPlaying: false }])) : vars));
+    }, []);
+
     const handleView = useCallback((engine) => {
         const { zoom } = engine.view, shallow = zoom < CALM_DEPTH;
         setDepth(zoom);
-        if (wasShallow.current && !shallow) {
-            setVariables((vars) => (Object.values(vars).some((v) => v.isPlaying) ? Object.fromEntries(Object.entries(vars).map(([k, v]) => [k, { ...v, isPlaying: false }])) : vars));
-        }
+        if (wasShallow.current && !shallow) pauseVariables();
         wasShallow.current = shallow;
-    }, []);
+    }, [pauseVariables]);
 
     const handleReady = useCallback((engine, gestures) => {
         engineRef.current = engine;
@@ -62,10 +65,29 @@ function FractalEditor({ initial: saved, onLoadFractal }) {
         if (import.meta.env.DEV) Object.assign(window, { engine, gestures });
     }, []);
 
-    const setDive = useCallback((rate) => {
+    // A dive picks its way by looking ahead, which takes a formula that holds still.
+    const latest = useRef(null);
+    latest.current = { input, variables, isJuliaSet };
+    const gliding = useRef(0);
+    const settleVariables = useCallback(() => {
+        const { input: latex, variables: now, isJuliaSet: julia } = latest.current, [goal] = Object.entries(julia ? {} : restForDive(latex, now));
+        pauseVariables();
+        if (!goal) return;
+        const [name, to] = goal, from = Number(now[name].value) || 0, start = performance.now();
+        const step = () => {
+            const t = Math.min(1, (performance.now() - start) / GLIDE), value = t < 1 ? from + (to - from) * t * t * (3 - 2 * t) : to;
+            setVariables((vars) => (vars[name] ? { ...vars, [name]: { ...vars[name], value } } : vars));
+            if (t < 1) gliding.current = requestAnimationFrame(step);
+        };
+        step();
+    }, [pauseVariables]);
+    useEffect(() => () => cancelAnimationFrame(gliding.current), []);
+
+    const setDive = useCallback((rate, holding = false) => {
+        if (rate > 0 && !holding) settleVariables();
         gesturesRef.current?.setDrive(rate);
         setDiving(rate !== 0);
-    }, []);
+    }, [settleVariables]);
 
     const resetView = () => {
         setDive(0);
