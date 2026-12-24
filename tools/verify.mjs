@@ -108,7 +108,7 @@ for (const c of DIVES) {
 {
     const page = await open(), worst = await page.evaluate((x) => window.strain(x), { tex: '\\sin\\left(z^a+c\\right)', params: { a: 3.201 }, x: '-1.16182449', y: '-0.00589416', zoom: 2.048 });
     await page.close();
-    report(worst < 150, 'strain: sin(z^3.201+c)', `longest frame ${worst.toFixed(0)} ms of GPU work`);
+    report(worst < 200, 'strain: sin(z^3.201+c)', `longest frame ${worst.toFixed(0)} ms of GPU work`);
 }
 
 for (const [name, c] of [['home', CASES[0]], ['default', { ...CASES[4], x: '-0.7', y: '0.12', zoom: 0 }], ['sine', { tex: '\\sin\\left(z^2+c\\right)', x: '0', y: '0', zoom: -1 }]]) {

@@ -19,6 +19,8 @@ const DIRECT_LIMIT = 17;                 // finest level (samples 2^-17 apart) t
 // How fast this GPU turned out to be last time, so the first frames are sized right.
 const MEMORY = 'juliascope.speed.2';
 const LIVE_PIXELS = [1.4e6, 4e6];        // most pixels drawn per frame while a formula is changing: phones, others
+const AGES = 150;                        // ms after which work that isn't back means the GPU is in trouble
+const FIRST_GRANT = { direct: 4000, delta: 1500, live: 300 };      // units per frame for a formula never seen before
 const AT_REST = 26;                      // ms of work per frame while nothing on screen is moving
 const remembered = () => { try { return JSON.parse(localStorage.getItem(MEMORY)) || {}; } catch { return {}; } };
 
@@ -49,7 +51,7 @@ export class Engine {
         this.share = 1;
         // units of work per ms, measured as we go; a unit is one step of z^2 + c for each sample of a block
         this.rates = { direct: 400, delta: 150, live: 300, ...remembered() };
-        this.trusted = new Map();        // how far each formula's cost has turned out as expected, up to 1
+        this.granted = new Map();        // most units each formula may be given per frame
         this.shaded = null;
         this.disposed = false;
         this.tick = this.tick.bind(this);
@@ -67,7 +69,7 @@ export class Engine {
         e.preventDefault();
         this.lost = true;
         for (const kind in this.rates) this.rates[kind] = Math.max(5, this.rates[kind] / 6);
-        this.trusted.clear();
+        this.granted.clear();
         this.remember();
         this.waiting = setTimeout(() => { if (this.lost && !this.disposed) this.onGone(); }, 1500);
     }
@@ -78,12 +80,18 @@ export class Engine {
     pace(kind, scene) { return this.rates[kind] / scene.program.weight; }
 
     /**
-     * How much of a full frame's work to risk. The weight of a formula is only a guess, so a new one
-     * starts small and doubles each time the GPU keeps up.
+     * The most units to give the GPU in one frame. Speeds are only guesses, the remembered ones and the
+     * weight of a formula alike, and phones cut off whoever gets them badly wrong. So a formula never
+     * gets more than three times what it has already been seen to finish promptly.
      */
-    trust(scene) { return this.trusted.get(scene.program.shape) ?? 0.2; }
+    grant(kind, scene) { return this.granted.get(`${kind}|${scene.program.shape}`) ?? FIRST_GRANT[kind]; }
 
-    proved(scene) { const t = this.trust(scene); if (t < 1) this.trusted.set(scene.program.shape, Math.min(1, 2 * t)); }
+    /** A frame's work on one formula took about `ms`, waiting included. */
+    judge(kind, scene, units, ms) {
+        const grant = this.grant(kind, scene), prompt = Math.max(45, 3 * this.interval);
+        const next = ms < prompt ? Math.max(grant, units * Math.min(3, (1.5 * prompt) / ms)) : ms > 2 * prompt ? Math.max(FIRST_GRANT[kind] / 10, Math.min(grant, (units * prompt) / ms)) : grant;
+        if (next !== grant) this.granted.set(`${kind}|${scene.program.shape}`, Math.min(1e8, next));
+    }
 
     // ---- GPU resources ----
 
@@ -94,6 +102,9 @@ export class Engine {
         this.untimed = {};               // work handed out this frame, where there is no timer
         this.fences = [];                // and earlier frames' work that the GPU hasn't finished yet
         this.lastDone = 0;
+        this.handed = null;              // the last frame's
+        this.compiling = false;
+        this.alarmed = 0;
         this.programs.clear();
         this.vao = gl.createVertexArray();
         this.instances = gl.createBuffer();
@@ -232,14 +243,17 @@ export class Engine {
         if (this.disposed || this.lost) return;
         const dt = Math.min(100, Math.max(1, now - this.last));
         this.last = now;
-        // The display's own frame time is about the shortest seen lately (timestamps jitter, so not the
-        // very shortest). While something is moving, our share of it shrinks when frames arrive late
-        // and recovers after.
+        // Some browsers deliver frames in pairs when they're busy, a very short one after a long one, so
+        // it's the average of neighbours that counts. The display's own frame time is about the shortest
+        // of those lately (timestamps jitter, so not the very shortest). While something is moving, our
+        // share of it shrinks when frames arrive late and recovers after.
+        const frameTime = this.frameTime = this.chained ? (dt + this.lastDt) / 2 : dt;
+        this.lastDt = dt;
         if (this.chained) {
-            this.recent.push(dt);
+            this.recent.push(frameTime);
             if (this.recent.length > 40) this.recent.shift();
             if (this.recent.length > 8) this.interval = Math.max(4, Math.min(34, [...this.recent].sort((a, b) => a - b)[2]));
-            if (this.moving || this.scene?.live) this.share = Math.max(0.3, Math.min(1, dt > this.interval * 1.5 ? this.share * 0.85 : this.share + 0.02));
+            if (this.moving || this.scene?.live) this.share = Math.max(0.3, Math.min(1, frameTime > this.interval * 1.5 ? this.share * 0.85 : this.share + 0.02));
         }
         this.chained = true;
         let busy = true;
@@ -252,6 +266,7 @@ export class Engine {
 
     frame(now, dt) {
         this.frameId++;
+        if (!this.timer) this.guessRates(this.frameTime);
         const moving = this.moving = this.motion ? this.motion(dt) : false;
         if (moving) this.onView();
         this.collect(now);
@@ -505,13 +520,13 @@ export class Engine {
 
     // Spend this frame's share of GPU time on tiles, recycling blocks as they finish.
     work(now, scene, moving) {
-        if (this.queries.length >= 3 || this.fences.length >= 2) return true;           // the GPU is behind; let it catch up
+        if (this.swamped) return true;                       // let it catch up
         // nothing to keep smooth while the picture holds still, so work in bigger slices
-        const budget = Math.min(moving ? this.interval * 0.5 * this.share : AT_REST, AT_REST * this.trust(scene));
+        const kindNow = this.isDirect(this.L, scene) ? 'direct' : 'delta';
+        const budget = Math.min(moving ? this.interval * 0.5 * this.share : AT_REST, this.grant(kindNow, scene) / this.rates[kindNow]);
         let spent = 0, blocked = false;
         for (let round = 0; round < 12 && spent < budget * 0.9; round++) {
-            const deep = !this.isDirect(this.L, scene), rate = this.pace(deep ? 'delta' : 'direct', scene);
-            blocked = this.fillBlocks(now, scene, (budget - spent) * rate - this.underway());
+            blocked = this.fillBlocks(now, scene, (budget - spent) * this.pace(kindNow, scene) - this.underway());
             let any = false;
             for (const kind of ['direct', 'delta']) {
                 const group = this.blocks.filter((b) => b.tile && b.kind === kind);
@@ -562,6 +577,7 @@ export class Engine {
         const estimate = (steps) => group.reduce((sum, b) => sum + OVERHEAD + this.expect(b.tile, b.steps, Math.min(b.steps + steps, b.cap)), 0);
         let steps = Math.max(...group.map((b) => b.cap - b.steps)), cost = estimate(steps);
         if (cost > units) { steps = Math.max(16, Math.floor((steps * units) / cost)); cost = estimate(steps); }
+        if (!p.warm) p.warm = this.compiling = true;
         gl.bindVertexArray(this.vao);
         gl.disable(gl.BLEND);
         const time = this.beginTimer(kind, cost, scene), pass = ++this.passId;
@@ -609,36 +625,61 @@ export class Engine {
     }
     endTimer(q) { if (q) { this.gl.endQuery(this.timer.TIME_ELAPSED_EXT); this.queries.push(q); } }
 
-    // Not every browser lets us time the GPU (Safari doesn't, nor any other on an iPhone), and frames may
-    // keep coming on time while work piles up behind them. So mark where each frame's work ends.
+    // Not every browser lets us time the GPU: Safari doesn't, nor any other on an iPhone. There, frames
+    // that come late say the work was a little too much, which is all the fine tuning there can be. But
+    // frames can also stay on time while work piles up behind them, until the phone cuts us off. So the
+    // end of each frame's work is marked with a fence, and one that takes ages to come back is a warning.
     fence(now, scene) {
         const { gl, untimed } = this, kinds = Object.keys(untimed);
-        if (!kinds.length) return;
+        this.handed = null;
+        if (this.timer || !kinds.length) return;
         this.untimed = {};
         const expected = kinds.reduce((ms, kind) => ms + untimed[kind] / this.rates[kind], 0);
-        this.fences.push({ sync: gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0), sent: now, kinds, expected, scene, moving: this.moving || scene.live });
+        // compiling a program the first time it draws takes long, but says nothing about the work itself
+        const fair = !this.compiling;
+        this.compiling = false;
+        this.handed = { kinds, expected, fair, moving: this.moving || scene.live };
+        this.fences.push({ sync: gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0), sent: now, kinds, units: untimed, expected, fair, scene });
         gl.flush();
     }
 
-    // Ask for more while the work comes back on time, and for less in proportion to how late it is.
+    /** Whether enough is on its way to the GPU already. Small jobs may overlap, as displays run a few frames behind. */
+    get swamped() {
+        const { queries, fences } = this;
+        return queries.length >= 3 || fences.length >= 5 || (fences.length > 1 && fences.reduce((ms, f) => ms + f.expected, 0) > 1.5 * AT_REST);
+    }
+
+    scaleRates(kinds, by) { for (const kind of kinds) this.rates[kind] = Math.min(1e5, Math.max(5, this.rates[kind] * by)); }
+
     readFences(now) {
         const { gl } = this;
         while (this.fences.length) {
-            const f = this.fences[0];
-            if (gl.getSyncParameter(f.sync, gl.SYNC_STATUS) !== gl.SIGNALED && now - f.sent < 5000) return;
+            const f = this.fences[0], done = gl.getSyncParameter(f.sync, gl.SYNC_STATUS) === gl.SIGNALED, took = now - Math.max(f.sent, this.lastDone);
+            if (!done && now - f.sent < 5000) return;
             gl.deleteSync(f.sync);
             this.fences.shift();
-            const took = now - Math.max(f.sent, this.lastDone);         // to the next frame, so a little too long
             this.lastDone = now;
-            let change = 1;
-            if (took > Math.max(this.interval * 1.7, f.expected * 1.35)) change = Math.max(0.1, Math.min(0.8, f.expected / took));
-            else {
-                this.proved(f.scene);
-                // a small job that's back in a frame says nothing about how fast it went
-                if (f.expected > 0.6 * this.interval) change = 1.15; else if (f.moving && f.expected > 0.25 * this.interval) change = 1.005;
-            }
-            for (const kind of f.kinds) this.rates[kind] = Math.min(1e5, Math.max(5, this.rates[kind] * change));
+            const ages = Math.max(AGES, 6 * this.interval, 3 * f.expected);
+            // what was sent before an alarm went off is late for the same reason, and no news
+            if ((!f.fair && took < 1000) || f.sent < this.alarmed) continue;
+            for (const kind of f.kinds) this.judge(kind, f.scene, f.units[kind], took);
+            if (took > ages) { this.alarmed = now; this.scaleRates(f.kinds, Math.max(0.1, (0.5 * ages) / took)); }
+            // a sizeable job this late tells roughly how fast things really go
+            else if (f.expected > 0.6 * this.interval && took > 3 * this.interval + 2 * f.expected) this.scaleRates(f.kinds, Math.max(0.3, (1.5 * f.expected) / took));
         }
+    }
+
+    // How the last frame's work went, going by when this frame came.
+    guessRates(frameTime) {
+        const { handed, interval } = this;
+        if (!handed?.fair) return;
+        const { kinds, expected, moving } = handed, late = frameTime > Math.max(interval * 1.6, expected * 1.35);
+        // Boldly while the picture holds still, and only on the strength of a job big enough to tell. While
+        // it moves, gently both ways: every late frame is a stutter, but `share` already answers those, and
+        // not all of them are our doing.
+        if (moving) { if (expected > 3) this.scaleRates(kinds, late ? 0.96 : 1.01); }
+        else if (late) { if (expected > 3) this.scaleRates(kinds, 0.8); }
+        else if (expected > 0.6 * interval && this.fences.length < 3) this.scaleRates(kinds, 1.15);
     }
 
     // Pick up answers the GPU has finished since last frame.
@@ -652,7 +693,7 @@ export class Engine {
             if (disjoint || !(ms > 0.05)) continue;
             this.gpuMs = ms;
             const seen = q.units / ms, r = this.rates[q.kind];
-            if (seen > 0.6 * r) this.proved(q.scene);
+            this.judge(q.kind, q.scene, q.units, ms);
             this.rates[q.kind] = Math.min(1e6, Math.max(2, r + (Math.min(seen, r * 2) - r) * (seen < r ? 0.6 : 0.25)));
         }
         for (const b of this.blocks) {
@@ -803,10 +844,10 @@ export class Engine {
         const { gl, view } = this, key = `${scene.id}|${view.key}`;
         const live = this.liveTarget();
         if (live.key === key && !this.queries.length) return false;
-        if (this.fences.length >= 2) return true;            // the GPU is behind
+        if (this.swamped) return true;
         // Resolution follows how long the last frames took. Where even a coarse picture takes too long, it
         // makes do with fewer iterations too, as this can't be spread over several frames.
-        const want = Math.sqrt(Math.min(1, (this.pace('live', scene) * this.interval * 0.7 * this.share * this.trust(scene) * 1000) / (view.width * view.height)));
+        const want = Math.sqrt(Math.min(1, (Math.min(this.rates.live * this.interval * 0.7 * this.share, this.grant('live', scene)) / scene.program.weight * 1000) / (view.width * view.height)));
         const cap = Math.max(100, Math.min(this.maxIter(), 20000) * Math.min(1, (want / 0.25) ** 2)) | 0;
         live.scale += (Math.max(0.25, Math.min(live.fit, want)) - live.scale) * (want < live.scale / 2 ? 0.5 : 0.15);
         // in steps, so the picture doesn't breathe
@@ -828,6 +869,7 @@ export class Engine {
         gl.bindVertexArray(this.vao);
         gl.disable(gl.BLEND);
         const area = (W, H) => [-1, -1, (2 * w) / W, (2 * h) / H];
+        if (!p.warm) p.warm = this.compiling = true;
         const time = this.beginTimer('live', (w * h) / 1000, scene);
         gl.bindFramebuffer(gl.FRAMEBUFFER, live.rawFbo);
         gl.viewport(0, 0, live.w, live.h);
