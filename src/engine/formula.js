@@ -3,8 +3,11 @@
 // double-precision derivative pass. Anything that doesn't depend on z or c is folded into a
 // constant slot, so moving a variable slider changes a uniform instead of recompiling a shader.
 
+import { EquationError } from '../formula/latex.js';
+
 // What an operation costs a GPU, roughly, in additions of complex numbers.
-const COST = { sqr: 2, mul: 3, part: 3, abs: 4, div: 7, sqrt: 10, exp: 16, log: 20, sin: 26, cos: 26, pow: 36 }, LOOP = 5;
+const COST = { sqr: 2, mul: 3, part: 3, abs: 4, div: 7, sqrt: 10, exp: 16, log: 20, sin: 26, cos: 26, pow: 36 };
+const LOOP = 5;
 
 const NONANALYTIC = new Set(['abs', 'conj', 're', 'im', 'part']);
 
@@ -17,20 +20,26 @@ export const C = {
     div: (a, b) => {
         // Smith's method: no overflow for large b
         if (Math.abs(b[0]) >= Math.abs(b[1])) {
-            const r = b[1] / b[0], d = b[0] + b[1] * r;
+            const r = b[1] / b[0];
+            const d = b[0] + b[1] * r;
             return [(a[0] + a[1] * r) / d, (a[1] - a[0] * r) / d];
         }
-        const r = b[0] / b[1], d = b[0] * r + b[1];
+        const r = b[0] / b[1];
+        const d = b[0] * r + b[1];
         return [(a[0] * r + a[1]) / d, (a[1] * r - a[0]) / d];
     },
     abs: (a) => Math.hypot(a[0], a[1]),
-    exp: (a) => { const e = Math.exp(a[0]); return e === 0 ? [0, 0] : [e * Math.cos(a[1]), a[1] === 0 ? 0 : e * Math.sin(a[1])]; },
+    exp: (a) => {
+        const e = Math.exp(a[0]);
+        return e === 0 ? [0, 0] : [e * Math.cos(a[1]), a[1] === 0 ? 0 : e * Math.sin(a[1])];
+    },
     log: (a) => [Math.log(Math.hypot(a[0], a[1])), Math.atan2(a[1], a[0])],
     sin: (a) => [Math.sin(a[0]) * Math.cosh(a[1]), a[1] === 0 ? 0 : Math.cos(a[0]) * Math.sinh(a[1])],
     cos: (a) => [Math.cos(a[0]) * Math.cosh(a[1]), a[1] === 0 ? 0 : -Math.sin(a[0]) * Math.sinh(a[1])],
     sqrt: (a) => {
         const r = Math.hypot(a[0], a[1]);
-        const re = Math.sqrt(Math.max(0, (r + a[0]) / 2)), im = Math.sqrt(Math.max(0, (r - a[0]) / 2));
+        const re = Math.sqrt(Math.max(0, (r + a[0]) / 2));
+        const im = Math.sqrt(Math.max(0, (r - a[0]) / 2));
         return [re, a[1] < 0 ? -im : im];
     },
     pow: (a, p) => {
@@ -40,8 +49,16 @@ export const C = {
 };
 
 const UNARY = {
-    exp: C.exp, log: C.log, sin: C.sin, cos: C.cos, sqrt: C.sqrt, neg: C.neg,
-    abs: (a) => [C.abs(a), 0], conj: (a) => [a[0], -a[1]], re: (a) => [a[0], 0], im: (a) => [a[1], 0],
+    exp: C.exp,
+    log: C.log,
+    sin: C.sin,
+    cos: C.cos,
+    sqrt: C.sqrt,
+    neg: C.neg,
+    abs: (a) => [C.abs(a), 0],
+    conj: (a) => [a[0], -a[1]],
+    re: (a) => [a[0], 0],
+    im: (a) => [a[1], 0],
     sqr: (a) => C.mul(a, a),
 };
 // `part` divides real by real and imaginary by imaginary: see `legacyTan` below
@@ -56,10 +73,11 @@ const BINARY = { add: C.add, sub: C.sub, mul: C.mul, div: C.div, part: (a, b) =>
  * a time, so that pictures saved back then still look the way they did.
  */
 export function compileFormula(ast, params = {}, { specialize = true, julia = null, legacyTan = false } = {}) {
-    const nodes = [];          // {op, a, b, dep: bit0 = z, bit1 = c, k: constant index}
-    const consts = [];         // {value: [re, im], real}
+    const nodes = []; // {op, a, b, dep: bit0 = z, bit1 = c, k: constant index}
+    const consts = []; // {value: [re, im], real}
     const seen = new Map();
-    const Z = 1, CC = 2;
+    const Z = 1;
+    const CC = 2;
 
     function push(node) {
         const key = `${node.op}|${node.a ?? ''}|${node.b ?? ''}|${node.k ?? ''}`;
@@ -75,7 +93,10 @@ export function compileFormula(ast, params = {}, { specialize = true, julia = nu
     // program's shape stays the same when only the variable's value changes.
     function constant(value, real, sym) {
         // terms a variable has switched off needn't be computed, once it holds still
-        if (specialize && value[0] === 0 && value[1] === 0) { sym = 'n0,0'; real = true; }
+        if (specialize && value[0] === 0 && value[1] === 0) {
+            sym = 'n0,0';
+            real = true;
+        }
         const key = `K|${sym}`;
         if (seen.has(key)) return seen.get(key);
         consts.push({ value, real });
@@ -117,7 +138,10 @@ export function compileFormula(ast, params = {}, { specialize = true, julia = nu
     }
     function intPow(a, n) {
         if (n === 1) return a;
-        if (n % 2 === 0) { const h = intPow(a, n / 2); return binary('mul', h, h); }
+        if (n % 2 === 0) {
+            const h = intPow(a, n / 2);
+            return binary('mul', h, h);
+        }
         return binary('mul', a, intPow(a, n - 1));
     }
     function pow(a, p) {
@@ -126,7 +150,13 @@ export function compileFormula(ast, params = {}, { specialize = true, julia = nu
             const literal = nodes[p].sym.startsWith('n');
             if (im === 0 && Number.isInteger(re) && Math.abs(re) <= 64 && (literal || specialize)) {
                 if (re === 0) return num(1);
-                if (isConst(a)) return constant(C.pow(valueOf(a), [re, 0]), consts[nodes[a].k].real, `pow(${nodes[a].sym},${nodes[p].sym})`);
+                if (isConst(a)) {
+                    return constant(
+                        C.pow(valueOf(a), [re, 0]),
+                        consts[nodes[a].k].real,
+                        `pow(${nodes[a].sym},${nodes[p].sym})`,
+                    );
+                }
                 return re > 0 ? intPow(a, re) : binary('div', num(1), intPow(a, -re));
             }
             if (isConst(a)) {
@@ -143,7 +173,8 @@ export function compileFormula(ast, params = {}, { specialize = true, julia = nu
         return unary('exp', binary('mul', p, unary('log', a)));
     }
 
-    const I = () => num(0, 1), one = () => num(1);
+    const I = () => num(0, 1);
+    const one = () => num(1);
     const composite = {
         tan: (x) => binary(legacyTan ? 'part' : 'div', unary('sin', x), unary('cos', x)),
         cot: (x) => binary('div', unary('cos', x), unary('sin', x)),
@@ -155,15 +186,28 @@ export function compileFormula(ast, params = {}, { specialize = true, julia = nu
         ln: (x) => unary('log', x),
         arctan: (x) => {
             const ix = binary('mul', I(), x);
-            return binary('mul', num(0, 0.5), binary('sub', unary('log', binary('sub', one(), ix)), unary('log', binary('add', one(), ix))));
+            return binary(
+                'mul',
+                num(0, 0.5),
+                binary('sub', unary('log', binary('sub', one(), ix)), unary('log', binary('add', one(), ix))),
+            );
         },
-        arcsin: (x) => binary('mul', num(0, -1), unary('log', binary('add', binary('mul', I(), x), unary('sqrt', binary('sub', one(), binary('mul', x, x)))))),
+        arcsin: (x) =>
+            binary(
+                'mul',
+                num(0, -1),
+                unary(
+                    'log',
+                    binary('add', binary('mul', I(), x), unary('sqrt', binary('sub', one(), binary('mul', x, x)))),
+                ),
+            ),
         arccos: (x) => binary('sub', num(Math.PI / 2), composite.arcsin(x)),
     };
 
     function build(n) {
         switch (n.type) {
-            case 'number': return num(n.value);
+            case 'number':
+                return num(n.value);
             case 'variable':
                 if (n.name === 'z') return push({ op: 'z', dep: Z });
                 if (n.name === 'c') return julia ? constant(julia, false, 'v:c') : push({ op: 'c', dep: CC });
@@ -172,24 +216,25 @@ export function compileFormula(ast, params = {}, { specialize = true, julia = nu
                     const v = Number(params[n.name]);
                     return constant([Number.isFinite(v) ? v : 0, 0], true, `v:${n.name}`);
                 }
-                throw new Error(`Invalid variable '${n.name}' found.`);
+                throw Object.assign(new EquationError(`“${n.name}” has no value.`), { variable: n.name });
             case 'binary': {
                 if (n.operator === '^') return pow(build(n.left), build(n.right));
-                const op = { '+': 'add', '-': 'sub', '*': 'mul', '/': 'div', '\\frac': 'div' }[n.operator];
-                if (!op) throw new Error(`Unsupported operator "${n.operator}". Please use only supported operators (+, -, *, /, ^).`);
-                const a = build(n.left), b = build(n.right);
-                if (op === 'div' && nodes[b].op === 'z') throw new Error('This formula would divide by zero when z = 0. Try modifying the equation to avoid this.');
+                const op = { '+': 'add', '-': 'sub', '*': 'mul', '/': 'div' }[n.operator];
+                const a = build(n.left);
+                const b = build(n.right);
+                if (op === 'div' && nodes[b].op === 'z') {
+                    throw new EquationError('z starts at 0, so nothing can be divided by it.');
+                }
                 return binary(op, a, b);
             }
-            case 'sqrt': return unary('sqrt', build(n.argument));
-            case 'absoluteValue': return unary('abs', build(n.argument));
-            case 'function': {
+            case 'call': {
                 const x = build(n.argument);
-                if (composite[n.name]) return composite[n.name](x);
-                if (UNARY[n.name]) return unary(n.name, x);
-                throw new Error(`Unsupported function "${n.name}".`);
+                if (Object.hasOwn(composite, n.name)) return composite[n.name](x);
+                if (Object.hasOwn(UNARY, n.name)) return unary(n.name, x);
+                throw new EquationError(`There’s no function called “${n.name}”.`);
             }
-            default: throw new Error(`Unsupported node type "${n.type}". This likely indicates a bug in the parser.`);
+            default:
+                throw new Error(`no such node: ${n.type}`);
         }
     }
 
@@ -197,21 +242,34 @@ export function compileFormula(ast, params = {}, { specialize = true, julia = nu
 
     // drop nodes folding left behind, keeping order
     const used = new Set();
-    (function mark(i) { if (i === undefined || used.has(i)) return; used.add(i); mark(nodes[i].a); mark(nodes[i].b); })(root);
-    const remap = new Map(), out = [], outConsts = [];
+    (function mark(i) {
+        if (i === undefined || used.has(i)) return;
+        used.add(i);
+        mark(nodes[i].a);
+        mark(nodes[i].b);
+    })(root);
+    const remap = new Map();
+    const out = [];
+    const outConsts = [];
     nodes.forEach((n, i) => {
         if (!used.has(i)) return;
         const m = { op: n.op, dep: n.dep };
         if (n.a !== undefined) m.a = remap.get(n.a);
         if (n.b !== undefined) m.b = remap.get(n.b);
         if (n.cut) m.cut = true;
-        if (n.op === 'const') { m.k = outConsts.length; outConsts.push(consts[n.k]); }
+        if (n.op === 'const') {
+            m.k = outConsts.length;
+            outConsts.push(consts[n.k]);
+        }
         remap.set(i, out.length);
         out.push(m);
     });
 
     const program = { nodes: out, consts: outConsts, root: remap.get(root), julia: !!julia };
-    program.shape = out.map((n) => `${n.op}${n.a ?? ''},${n.b ?? ''}${n.op === 'const' ? (outConsts[n.k].real ? 'r' : 'c') : ''}`).join(';') + `@${program.root}`;
+    program.shape =
+        out
+            .map((n) => `${n.op}${n.a ?? ''},${n.b ?? ''}${n.op === 'const' ? (outConsts[n.k].real ? 'r' : 'c') : ''}`)
+            .join(';') + `@${program.root}`;
     analyze(program);
     return program;
 }
@@ -222,25 +280,55 @@ function analyze(p) {
     p.analytic = !nodes.some((n) => NONANALYTIC.has(n.op));
     p.hasCut = nodes.some((n) => n.cut);
     // one step of the formula, compared to one of z^2 + c; what doesn't involve z is computed only once
-    p.weight = nodes.reduce((sum, n) => sum + (n.dep & 1 && n.op !== 'z' ? COST[n.op] ?? 1 : 0), LOOP) / (LOOP + 3);
+    p.weight = nodes.reduce((sum, n) => sum + (n.dep & 1 && n.op !== 'z' ? (COST[n.op] ?? 1) : 0), LOOP) / (LOOP + 3);
 
     // growth: |f(z)| ~ |z|^degree for large z; null when it isn't a power law
     const deg = nodes.map(() => null);
     nodes.forEach((n, i) => {
-        const a = deg[n.a], b = deg[n.b];
+        const a = deg[n.a];
+        const b = deg[n.b];
         switch (n.op) {
-            case 'z': deg[i] = 1; break;
-            case 'c': case 'const': deg[i] = 0; break;
-            case 'neg': case 'abs': case 'conj': deg[i] = a; break;
-            case 'add': case 'sub': deg[i] = a === null || b === null ? null : Math.max(a, b); break;
-            case 'mul': deg[i] = a === null || b === null ? null : a + b; break;
-            case 'part': deg[i] = null; break;
-            case 'div': deg[i] = a === null || b === null ? null : a - b; break;
-            case 'sqr': deg[i] = a === null ? null : 2 * a; break;
-            case 'sqrt': deg[i] = a === null ? null : a / 2; break;
-            case 'pow': { const v = p.consts[nodes[n.b].k].value; deg[i] = a === null || v[1] !== 0 ? null : a * v[0]; break; }
-            case 'log': deg[i] = a === null ? null : 0; break;
-            default: deg[i] = nodes[i].dep & 1 ? null : 0;
+            case 'z':
+                deg[i] = 1;
+                break;
+            case 'c':
+            case 'const':
+                deg[i] = 0;
+                break;
+            case 'neg':
+            case 'abs':
+            case 'conj':
+                deg[i] = a;
+                break;
+            case 'add':
+            case 'sub':
+                deg[i] = a === null || b === null ? null : Math.max(a, b);
+                break;
+            case 'mul':
+                deg[i] = a === null || b === null ? null : a + b;
+                break;
+            case 'part':
+                deg[i] = null;
+                break;
+            case 'div':
+                deg[i] = a === null || b === null ? null : a - b;
+                break;
+            case 'sqr':
+                deg[i] = a === null ? null : 2 * a;
+                break;
+            case 'sqrt':
+                deg[i] = a === null ? null : a / 2;
+                break;
+            case 'pow': {
+                const v = p.consts[nodes[n.b].k].value;
+                deg[i] = a === null || v[1] !== 0 ? null : a * v[0];
+                break;
+            }
+            case 'log':
+                deg[i] = a === null ? null : 0;
+                break;
+            default:
+                deg[i] = nodes[i].dep & 1 ? null : 0;
         }
     });
     p.degree = deg[p.root];
@@ -257,7 +345,9 @@ function analyze(p) {
     const isSimple = (i) => {
         const n = nodes[i];
         if (!(n.dep & 1)) return true;
-        if (n.op === 'add' || n.op === 'sub') return !(nodes[n.a].dep & nodes[n.b].dep & 1) && isSimple(n.a) && isSimple(n.b);
+        if (n.op === 'add' || n.op === 'sub') {
+            return !(nodes[n.a].dep & nodes[n.b].dep & 1) && isSimple(n.a) && isSimple(n.b);
+        }
         return isMonomial(i);
     };
     p.simple = isSimple(p.root);
@@ -282,7 +372,16 @@ export function evalTrees(p, trees, c) {
     const at = (i) => {
         if (memo.has(i)) return memo.get(i);
         const n = p.nodes[i];
-        const v = n.op === 'c' ? c : n.op === 'const' ? p.consts[n.k].value : n.op === 'pow' ? C.pow(at(n.a), at(n.b)) : n.b === undefined ? UNARY[n.op](at(n.a)) : BINARY[n.op](at(n.a), at(n.b));
+        const v =
+            n.op === 'c'
+                ? c
+                : n.op === 'const'
+                  ? p.consts[n.k].value
+                  : n.op === 'pow'
+                    ? C.pow(at(n.a), at(n.b))
+                    : n.b === undefined
+                      ? UNARY[n.op](at(n.a))
+                      : BINARY[n.op](at(n.a), at(n.b));
         memo.set(i, v);
         return v;
     };

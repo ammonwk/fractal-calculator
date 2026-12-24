@@ -1,0 +1,6 @@
+dist/
+build/
+package-lock.json
+*.html
+*.md
+public/

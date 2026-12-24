@@ -1,7 +1,7 @@
 // Where the camera is. The centre is exact at every depth; the zoom is kept as its logarithm.
 import { fromDecimal, fromNumber, shift, toDecimal } from './bigfixed.js';
 
-export const TILE = 128;                    // samples along a tile's edge
+export const TILE = 128; // samples along a tile's edge
 
 /** x * 2^e2 as a BigInt at precision P, for fractional e2. */
 export function scaled(x, e2, P) {
@@ -11,29 +11,49 @@ export function scaled(x, e2, P) {
 
 /** value of (v at precision P) * 2^e2 as a double; the result must be of ordinary size. */
 export function toDouble(v, P, e2) {
-    const whole = Math.floor(e2), drop = P - whole - 60;
+    const whole = Math.floor(e2);
+    const drop = P - whole - 60;
     return (Number(shift(v, -drop)) / 2 ** 60) * 2 ** (e2 - whole);
+}
+
+/** How far it is from one exact point {x, y, P} to another, in units of 2^-scale. */
+export function offset(from, to, scale) {
+    const P = Math.max(from.P, to.P);
+    const at = (v, p) => v << BigInt(P - p);
+    return [
+        toDouble(at(to.x, to.P) - at(from.x, from.P), P, scale),
+        toDouble(at(to.y, to.P) - at(from.y, from.P), P, scale),
+    ];
 }
 
 export class View {
     constructor() {
         this.P = 128;
-        this.x = 0n; this.y = 0n;
-        this.zoom = 0;                      // log2 of the magnification; the view is 2 / magnification tall
-        this.width = 1; this.height = 1;    // in device pixels
+        this.x = 0n;
+        this.y = 0n;
+        this.zoom = 0; // log2 of the magnification; the view is 2 / magnification tall
+        this.width = 1;
+        this.height = 1; // in device pixels
     }
 
     /** log2 of device pixels per unit of the plane */
-    get density() { return this.zoom + Math.log2(this.height / 2); }
+    get density() {
+        return this.zoom + Math.log2(this.height / 2);
+    }
 
-    get key() { return `${this.x},${this.y},${this.zoom},${this.width},${this.height}`; }
+    get key() {
+        return `${this.x},${this.y},${this.zoom},${this.width},${this.height}`;
+    }
 
-    copy() { return Object.assign(new View(), this); }
+    copy() {
+        return Object.assign(new View(), this);
+    }
 
     fit() {
         const need = Math.ceil((Math.max(0, this.density) + 110) / 64) * 64;
         if (need > this.P || need < this.P - 256) {
-            this.x = shift(this.x, need - this.P); this.y = shift(this.y, need - this.P);
+            this.x = shift(this.x, need - this.P);
+            this.y = shift(this.y, need - this.P);
             this.P = need;
         }
     }
@@ -67,7 +87,9 @@ export class View {
     }
 
     /** Double-precision centre, for when that's enough. */
-    toDoubles() { return [toDouble(this.x, this.P, 0), toDouble(this.y, this.P, 0)]; }
+    toDoubles() {
+        return [toDouble(this.x, this.P, 0), toDouble(this.y, this.P, 0)];
+    }
 }
 
 /**
@@ -76,16 +98,30 @@ export class View {
  */
 export class Level {
     constructor(L, view) {
-        this.L = L;                         // sample spacing is 2^-L
+        this.L = L; // sample spacing is 2^-L
         const at = (v) => shift(v, L - 7 - view.P);
-        this.ox = at(view.x); this.oy = at(view.y);
+        this.ox = at(view.x);
+        this.oy = at(view.y);
         this.tiles = new Map();
         this.links = new WeakMap();
     }
 
+    get(x, y) {
+        return this.tiles.get(tileKey(x, y));
+    }
+
+    add(tile) {
+        this.tiles.set(tileKey(tile.x, tile.y), tile);
+    }
+
+    remove(tile) {
+        this.tiles.delete(tileKey(tile.x, tile.y));
+    }
+
     /** View centre in samples from this level's origin. */
     locate(view) {
-        const from = (o, v) => toDouble(shift(v, 64) - shift(o * BigInt(TILE), view.P + 64 - this.L), view.P + 64, this.L);
+        const from = (o, v) =>
+            toDouble(shift(v, 64) - shift(o * BigInt(TILE), view.P + 64 - this.L), view.P + 64, this.L);
         return [from(this.ox, view.x), from(this.oy, view.y)];
     }
 
@@ -95,16 +131,37 @@ export class Level {
         return [from(this.ox, x), from(this.oy, y)];
     }
 
-    /** Which of this level's tiles contains `child`'s tile (x, y), and where inside it. */
-    parentOf(child, x, y) {
-        let link = this.links.get(child);
+    /** How a finer level's tile numbers relate to this one's: 2^steps are n to a tile, and start (dx, dy) further on. */
+    link(finer) {
+        let link = this.links.get(finer);
         if (!link) {
-            const n = BigInt(child.L - this.L);
-            this.links.set(child, link = { n: 2 ** (child.L - this.L), dx: Number(child.ox - (this.ox << n)), dy: Number(child.oy - (this.oy << n)) });
+            const steps = finer.L - this.L;
+            const between = (coarse, fine) => Number(fine - (coarse << BigInt(steps)));
+            link = { n: 2 ** steps, dx: between(this.ox, finer.ox), dy: between(this.oy, finer.oy) };
+            this.links.set(finer, link);
         }
-        const px = Math.floor((x + link.dx) / link.n), py = Math.floor((y + link.dy) / link.n);
-        return { x: px, y: py, n: link.n, fx: x + link.dx - px * link.n, fy: y + link.dy - py * link.n };
+        return link;
+    }
+
+    /** Which of this level's tiles contains a finer level's tile (x, y): its (x, y), how many go into it, and which of those, (fx, fy), this is. */
+    parentOf(finer, x, y) {
+        const { n, dx, dy } = this.link(finer);
+        const px = Math.floor((x + dx) / n);
+        const py = Math.floor((y + dy) / n);
+        return { x: px, y: py, n, fx: x + dx - px * n, fy: y + dy - py * n };
+    }
+
+    /** That tile itself, if it exists. */
+    parentAt(finer, x, y) {
+        const at = this.parentOf(finer, x, y);
+        return this.get(at.x, at.y);
+    }
+
+    /** The tile in quarter (i, j) of tile (x, y) of the next rougher level, if it exists. */
+    childAt(rougher, x, y, i, j) {
+        const { dx, dy } = rougher.link(this);
+        return this.get(2 * x + i - dx, 2 * y + j - dy);
     }
 }
 
-export const tileKey = (x, y) => x * 67108864 + y;
+const tileKey = (x, y) => x * 67108864 + y;

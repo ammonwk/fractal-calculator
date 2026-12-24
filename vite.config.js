@@ -1,17 +1,8 @@
 import { defineConfig } from 'vite';
 
 export default defineConfig({
-    server: {
-        proxy: {
-            '/api': 'http://localhost:3000',
-            '/ws': {
-                target: 'ws://localhost:3000',
-                ws: true,
-            },
-            '/wss': {
-                target: 'ws://localhost:3000',
-                ws: true,
-            },
-        },
-    },
+    esbuild: { jsx: 'automatic' },
+    define: { global: 'globalThis' }, // MathQuill expects one
+    server: { proxy: { '/api': 'http://localhost:3000' } }, // service/, if it's running
+    test: { include: ['tests/*.test.js'], testTimeout: 30000 }, // the scout is a lot of arithmetic
 });

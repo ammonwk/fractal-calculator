@@ -1,9 +1,9 @@
-// What a saved fractal is, and how to read one, including those saved before deep zoom existed.
+// What a fractal is while it's being edited, and how it is saved. This is the only place that knows the
+// saved format, including what it looked like in earlier versions of the site.
 import { compileFormula } from './engine/formula.js';
 import { jet } from './engine/jets.js';
-import { parse } from './components/EquationParser/parsing.jsx';
-import { tokenize } from './components/EquationParser/tokenizing.jsx';
-import { recoverLatex } from './recover.js';
+import { parse } from './formula/latex.js';
+import { recoverLatex } from './formula/recover.js';
 
 /** Where everything starts. It has no view of its own: it's shown whole, on whatever screen there is. */
 export const DEFAULT_FRACTAL = {
@@ -11,45 +11,50 @@ export const DEFAULT_FRACTAL = {
     iterations: 800,
     cutoff: 100,
     colorScheme: 'Rainbow',
-    variables: { a: { value: 0.185, min: 0, max: 1.5, step: -0.0028, isPlaying: true, playMode: 'bounce', speed: 60, isExpanded: false } },
+    variables: {
+        a: {
+            value: 0.185,
+            min: 0,
+            max: 1.5,
+            step: -0.0028,
+            isPlaying: true,
+            playMode: 'bounce',
+            speed: 60,
+            isExpanded: false,
+        },
+    },
     inJuliaSetMode: false,
     juliaParam: { x: 0, y: 0 },
 };
 
-/** The camera for a saved fractal: exact decimal strings, or the old number pair. */
-export function savedView({ view, zoom, offset }) {
-    if (view) return view;
-    return { x: -(Number(offset?.x) || 0), y: -(Number(offset?.y) || 0), zoom: Math.log2(Number(zoom) > 0 ? Number(zoom) : 1) };
+// ---- formulas ----
+
+const CACHED = 50;
+const trees = new Map();
+
+function treeOf(latex) {
+    let tree = trees.get(latex);
+    if (!tree) {
+        tree = parse(latex);
+        if (trees.size >= CACHED) trees.clear();
+        trees.set(latex, tree);
+    }
+    return tree;
 }
 
-const parsed = new Map();
-
-/** Whether a fractal was saved while tan was computed wrongly (see compileFormula). */
-const hasLegacyTan = ({ legacyTan, equation }) => legacyTan ?? /= \(temp_\d+\) \/ \(temp_\d+\);/.test(equation || '');
-
-/** Reads a LaTeX formula. `saved` is the fractal it came from, if it hasn't been edited since. Throws an Error with a message meant for the person typing it. */
-export function readFormula(latex, variables = {}, saved = null) {
-    const names = Object.keys(variables), key = `${names.join()}|${latex}`;
-    let ast = parsed.get(key);
-    if (!ast) {
-        ast = parse(tokenize(latex, names));
-        if (parsed.size > 50) parsed.clear();
-        parsed.set(key, ast);
-    }
-    const params = Object.fromEntries(names.map((n) => [n, Number.parseFloat(variables[n].value) || 0]));
-    const legacyTan = !!saved && saved.input === latex && hasLegacyTan(saved);
-    compileFormula(ast, params, { legacyTan });
+/** Reads a formula into {ast, params, legacyTan}, as the engine takes it. Throws an EquationError for the person typing it. */
+export function readFormula(latex, variables = {}, legacyTan = false) {
+    const ast = treeOf(latex);
+    const params = Object.fromEntries(
+        Object.entries(variables).map(([name, v]) => [name, Number.parseFloat(v.value) || 0]),
+    );
+    compileFormula(ast, params, { legacyTan }); // for its complaints
     return { ast, params, legacyTan };
 }
 
-/** A saved fractal with a formula that can be read: its own, or failing that one recovered from its shader code. */
-export function restored(fractal) {
-    try {
-        readFormula(fractal.input, fractal.variables || {}, fractal);
-        return fractal;
-    } catch {
-        try { return { ...fractal, input: recoverLatex(fractal.equation) }; } catch { return { ...fractal, input: fractal.input ?? '' }; }
-    }
+/** What else the engine wants to know. */
+export function engineSettings({ iterations, cutoff, julia, c }, reading) {
+    return { ...reading, julia, c: [c.x, c.y], iterations, cutoff };
 }
 
 /**
@@ -62,20 +67,85 @@ export function restForDive(latex, variables) {
         try {
             const { ast, params } = readFormula(latex, vars);
             return Math.hypot(...jet(compileFormula(ast, params), [0, 0], [0.31, 0.17]).z) < 1e-9;
-        } catch { return false; }
+        } catch {
+            return false;
+        }
     };
     if (folds(variables)) return {};
-    const name = Object.keys(variables).find((k) => {
-        const v = variables[k];
-        return v.isPlaying && Number(v.min) <= 0 && Number(v.max) >= 0 && folds({ ...variables, [k]: { ...v, value: 0 } });
+    const found = Object.entries(variables).find(([name, v]) => {
+        const passesZero = v.isPlaying && Number(v.min) <= 0 && Number(v.max) >= 0;
+        return passesZero && folds({ ...variables, [name]: { ...v, value: 0 } });
     });
-    return name ? { [name]: 0 } : {};
+    return found ? { [found[0]]: 0 } : {};
 }
 
-/** Engine settings for a saved fractal's formula. */
-export function formulaSettings(saved) {
-    const fractal = restored(saved);
-    const reading = readFormula(fractal.input, fractal.variables || {}, fractal);
-    const { x = 0, y = 0 } = fractal.juliaParam || {};
-    return { ...reading, julia: !!fractal.inJuliaSetMode, c: [Number(x), Number(y)], iterations: Number(fractal.iterations) || 500, cutoff: Number(fractal.cutoff) || 100 };
+// ---- saving and opening ----
+
+/** Whether a fractal was saved in the days when tan was computed wrongly (see compileFormula). */
+const hasLegacyTan = ({ legacyTan, equation }) => legacyTan ?? /= \(temp_\d+\) \/ \(temp_\d+\);/.test(equation || '');
+
+/** A saved fractal's formula: what was typed, or if that can't be read, what its shader code says. */
+function savedFormula({ input, variables, equation }) {
+    try {
+        readFormula(input, variables);
+        return input;
+    } catch {
+        try {
+            return recoverLatex(equation);
+        } catch {
+            return input ?? '';
+        }
+    }
+}
+
+/** A saved fractal, ready to edit. */
+export function openFractal(saved) {
+    const input = savedFormula(saved);
+    return {
+        input,
+        legacyInput: hasLegacyTan(saved) ? input : null, // the formula that still needs the wrong tan
+        variables: saved.variables || {},
+        iterations: Number(saved.iterations) || 500,
+        cutoff: Number(saved.cutoff) || 100,
+        colorScheme: saved.colorScheme || 'Rainbow',
+        relief: saved.relief ?? 0.6,
+        julia: !!saved.inJuliaSetMode,
+        c: { x: Number(saved.juliaParam?.x) || 0, y: Number(saved.juliaParam?.y) || 0 },
+    };
+}
+
+/**
+ * Where a saved fractal was looked at from, as {x, y, zoom, framed}, or null to show it whole. It's
+ * about the middle of what was in plain sight if `framed`, and of the window otherwise.
+ */
+export function savedView({ view, zoom, offset, framed = false }) {
+    if (view) return { ...view, framed }; // exact, as decimal strings
+    if (!zoom) return null;
+    return {
+        x: -(Number(offset?.x) || 0),
+        y: -(Number(offset?.y) || 0),
+        zoom: Number(zoom) > 0 ? Math.log2(zoom) : 0,
+        framed,
+    };
+}
+
+/** The other way around. `view` is a View centred on the middle of what's in plain sight. */
+export function saveState({ input, variables, legacyInput, iterations, cutoff, colorScheme, relief, julia, c }, view) {
+    const [x, y] = view.toDoubles();
+    return {
+        input,
+        variables,
+        legacyTan: input === legacyInput,
+        iterations,
+        cutoff,
+        colorScheme,
+        relief,
+        inJuliaSetMode: julia,
+        juliaParam: c,
+        view: { ...view.toStrings(), zoom: view.zoom },
+        framed: true,
+        // readable by versions of the site from before deep zoom
+        zoom: 2 ** Math.min(100, view.zoom),
+        offset: { x: -x, y: -y },
+    };
 }

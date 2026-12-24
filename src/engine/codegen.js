@@ -39,27 +39,58 @@ vec2 cpow(vec2 a, vec2 p) { return a == vec2(0.0) ? (p.x > 0.0 ? vec2(0.0) : vec
 
 /** Statements computing f(z, c); `hoisted` go before the loop because they only depend on c. */
 export function directCode(program) {
-    const { nodes, consts, root } = program, hoisted = [], body = [];
-    const name = nodes.map((n, i) => (n.op === 'z' ? 'z' : n.op === 'c' ? 'c' : n.op === 'const' ? `u_k[${n.k}]` : `t${i}`));
+    const { nodes, consts, root } = program;
+    const hoisted = [];
+    const body = [];
+    const name = nodes.map((n, i) =>
+        n.op === 'z' ? 'z' : n.op === 'c' ? 'c' : n.op === 'const' ? `u_k[${n.k}]` : `t${i}`,
+    );
     const real = (i) => nodes[i].op === 'const' && consts[nodes[i].k].real;
     const call = { sqr: 'csqr', exp: 'cexp', log: 'clog', sin: 'csin', cos: 'ccos', sqrt: 'csqrt' };
     nodes.forEach((n, i) => {
-        const a = name[n.a], b = name[n.b];
+        const a = name[n.a];
+        const b = name[n.b];
         let e;
         switch (n.op) {
-            case 'z': case 'c': case 'const': return;
-            case 'add': e = `${a} + ${b}`; break;
-            case 'sub': e = `${a} - ${b}`; break;
-            case 'mul': e = real(n.a) ? `${a}.x * ${b}` : `cmul(${a}, ${b})`; break;
-            case 'div': e = `cdiv(${a}, ${b})`; break;
-            case 'part': e = `${a} / ${b}`; break;
-            case 'neg': e = `-${a}`; break;
-            case 'pow': e = `cpow(${a}, ${b})`; break;
-            case 'abs': e = `vec2(mag(${a}), 0.0)`; break;
-            case 'conj': e = `vec2(${a}.x, -${a}.y)`; break;
-            case 're': e = `vec2(${a}.x, 0.0)`; break;
-            case 'im': e = `vec2(${a}.y, 0.0)`; break;
-            default: e = `${call[n.op]}(${a})`;
+            case 'z':
+            case 'c':
+            case 'const':
+                return;
+            case 'add':
+                e = `${a} + ${b}`;
+                break;
+            case 'sub':
+                e = `${a} - ${b}`;
+                break;
+            case 'mul':
+                e = real(n.a) ? `${a}.x * ${b}` : `cmul(${a}, ${b})`;
+                break;
+            case 'div':
+                e = `cdiv(${a}, ${b})`;
+                break;
+            case 'part':
+                e = `${a} / ${b}`;
+                break;
+            case 'neg':
+                e = `-${a}`;
+                break;
+            case 'pow':
+                e = `cpow(${a}, ${b})`;
+                break;
+            case 'abs':
+                e = `vec2(mag(${a}), 0.0)`;
+                break;
+            case 'conj':
+                e = `vec2(${a}.x, -${a}.y)`;
+                break;
+            case 're':
+                e = `vec2(${a}.x, 0.0)`;
+                break;
+            case 'im':
+                e = `vec2(${a}.y, 0.0)`;
+                break;
+            default:
+                e = `${call[n.op]}(${a})`;
         }
         (n.dep & 1 ? body : hoisted).push(`vec2 t${i} = ${e};`);
     });
@@ -108,18 +139,30 @@ export function deltaCode(program) {
 
     // subtrees that only involve c are differenced once per pixel, not once per iteration
     const trees = [];
-    const treeOf = (i) => { let j = trees.indexOf(i); if (j < 0) { trees.push(i); j = trees.length - 1; } return j; };
+    const treeOf = (i) => {
+        let j = trees.indexOf(i);
+        if (j < 0) {
+            trees.push(i);
+            j = trees.length - 1;
+        }
+        return j;
+    };
     const isTree = (i) => nodes[i].op !== 'const' && !(nodes[i].dep & 1);
 
     // emits code lazily, so only the parts a formula needs exist
     function emitter(prefix, leaf, s) {
-        const lines = [], memo = new Map();
+        const lines = [];
+        const memo = new Map();
         const once = (kind, i, make) => {
             const key = kind + i;
             if (!memo.has(key)) {
                 const e = make();
-                if (e === null || /^[\w.[\]]+$/.test(e)) memo.set(key, e);
-                else { lines.push(`vec2 ${prefix}${key} = ${e};`); memo.set(key, `${prefix}${key}`); }
+                if (e === null || /^[\w.[\]]+$/.test(e)) {
+                    memo.set(key, e);
+                } else {
+                    lines.push(`vec2 ${prefix}${key} = ${e};`);
+                    memo.set(key, `${prefix}${key}`);
+                }
             }
             return memo.get(key);
         };
@@ -128,111 +171,236 @@ export function deltaCode(program) {
         const times = (i, x) => (x === null ? null : real(i) ? `${val(i)}.x * ${x}` : `cmul(${val(i)}, ${x})`);
         const by = (e, x) => (x === null ? null : `cmul(${e}, ${x})`);
 
-        const val = (i) => once('v', i, () => {
-            const n = nodes[i], l = leaf(i, 'v');
-            if (l !== undefined) return l;
-            const a = val(n.a), b = n.b === undefined ? '' : val(n.b);
-            switch (n.op) {
-                case 'add': return `${a} + ${b}`;
-                case 'sub': return `${a} - ${b}`;
-                case 'mul': return real(n.a) ? `${a}.x * ${b}` : `cmul(${a}, ${b})`;
-                case 'div': return `cdiv(${a}, ${b})`;
-                case 'part': return `${a} / ${b}`;
-                case 'neg': return `-${a}`;
-                case 'pow': return `cpow(${a}, ${b})`;
-                case 'abs': return `vec2(mag(${a}), 0.0)`;
-                case 'conj': return `vec2(${a}.x, -${a}.y)`;
-                case 're': return `vec2(${a}.x, 0.0)`;
-                case 'im': return `vec2(${a}.y, 0.0)`;
-                default: return `${{ sqr: 'csqr', exp: 'cexp', log: 'clog', sin: 'csin', cos: 'ccos', sqrt: 'csqrt' }[n.op]}(${a})`;
-            }
-        });
+        const val = (i) =>
+            once('v', i, () => {
+                const n = nodes[i];
+                const l = leaf(i, 'v');
+                if (l !== undefined) return l;
+                const a = val(n.a);
+                const b = n.b === undefined ? '' : val(n.b);
+                switch (n.op) {
+                    case 'add':
+                        return `${a} + ${b}`;
+                    case 'sub':
+                        return `${a} - ${b}`;
+                    case 'mul':
+                        return real(n.a) ? `${a}.x * ${b}` : `cmul(${a}, ${b})`;
+                    case 'div':
+                        return `cdiv(${a}, ${b})`;
+                    case 'part':
+                        return `${a} / ${b}`;
+                    case 'neg':
+                        return `-${a}`;
+                    case 'pow':
+                        return `cpow(${a}, ${b})`;
+                    case 'abs':
+                        return `vec2(mag(${a}), 0.0)`;
+                    case 'conj':
+                        return `vec2(${a}.x, -${a}.y)`;
+                    case 're':
+                        return `vec2(${a}.x, 0.0)`;
+                    case 'im':
+                        return `vec2(${a}.y, 0.0)`;
+                    default:
+                        return `${{ sqr: 'csqr', exp: 'cexp', log: 'clog', sin: 'csin', cos: 'ccos', sqrt: 'csqrt' }[n.op]}(${a})`;
+                }
+            });
         const inv = (i) => once('i', i, () => `cdiv(ONE, ${val(i)})`);
         // a + s * total(a); also where branch-cut crossings are noticed
         const moved = (i) => once('m', i, () => `${val(i)} + ${s} * ${total(i, true)}`);
-        const cut = (i) => once('x', i, () => { lines.push(`crossing(${val(i)}, ${moved(i)});`); return 'ONE'; });
+        const cut = (i) =>
+            once('x', i, () => {
+                lines.push(`crossing(${val(i)}, ${moved(i)});`);
+                return 'ONE';
+            });
 
         // total difference, without separating the linear part
-        const total = (i, split) => (split ? once('d', i, () => { const l = linear(i), r = rest(i); return r === null ? l : l === null ? `${s} * (${r})` : `${l} + ${s} * ${r}`; }) : whole(i));
-        const whole = (i) => once('w', i, () => {
-            const n = nodes[i], l = leaf(i, 'd');
-            if (l !== undefined) return l;
-            const a = n.a, b = n.b, d = whole(a), x = d === null ? null : `${s} * ${d}`;
-            const at = () => `(${val(a)} + ${x})`;
-            switch (n.op) {
-                case 'add': return plus(d, whole(b));
-                case 'sub': return minus(d, whole(b));
-                case 'neg': return d === null ? null : `-${d}`;
-                case 'mul': { const e = whole(b); if (e === null) return by(val(b), d); if (d === null) return times(a, e); return `cmul(${val(a)}, ${e}) + cmul(${d}, ${val(b)} + ${s} * ${e})`; }
-                case 'sqr': return `cmul(${d}, 2.0 * ${val(a)} + ${x})`;
-                case 'div': { const e = whole(b); return `cdiv(${minus(d, e === null ? null : `cmul(${val(i)}, ${e})`)}, ${e === null ? val(b) : `${val(b)} + ${s} * ${e}`})`; }
-                case 'part': { const e = whole(b), q = e === null ? '' : ` + ${s} * ${e}`; return `(${minus(d, e === null ? null : `${val(i)} * ${e}`)}) / (${val(b)}${q})`; }
-                case 'exp': return `cmul(${val(i)}, cmul(${d}, phi1(${x})))`;
-                case 'sin': return `cmul(ccos(${val(a)} + 0.5 * ${x}), cmul(${d}, sinc(0.5 * ${x})))`;
-                case 'cos': return `-cmul(csin(${val(a)} + 0.5 * ${x}), cmul(${d}, sinc(0.5 * ${x})))`;
-                case 'log': lines.push(`crossing(${val(a)}, ${at()});`); return `cmul(cmul(${d}, ${inv(a)}), log1(${s} * cmul(${d}, ${inv(a)})))`;
-                case 'sqrt': lines.push(`crossing(${val(a)}, ${at()});`); return `cdiv(${d}, ${val(i)} + csqrt(${at()}))`;
-                case 'pow': lines.push(`crossing(${val(a)}, ${at()});`); return `(${val(a)} == vec2(0.0) ? (${s} > 0.0 ? cpow(${x}, ${val(b)}) / ${s} : vec2(0.0)) : cmul(cmul(${val(i)}, cmul(${d}, ${inv(a)})), pow1(${s} * cmul(${d}, ${inv(a)}), ${val(b)})))`;
-                case 'abs': return `vec2(abs1(${val(a)}, ${d}, ${s}), 0.0)`;
-                case 'conj': return `vec2(${d}.x, -${d}.y)`;
-                case 're': return `vec2(${d}.x, 0.0)`;
-                case 'im': return `vec2(${d}.y, 0.0)`;
-                default: throw new Error(`no difference rule for ${n.op}`);
-            }
-        });
+        const total = (i, split) =>
+            split
+                ? once('d', i, () => {
+                      const l = linear(i);
+                      const r = rest(i);
+                      return r === null ? l : l === null ? `${s} * (${r})` : `${l} + ${s} * ${r}`;
+                  })
+                : whole(i);
+        const whole = (i) =>
+            once('w', i, () => {
+                const n = nodes[i];
+                const l = leaf(i, 'd');
+                if (l !== undefined) return l;
+                const a = n.a;
+                const b = n.b;
+                const d = whole(a);
+                const x = d === null ? null : `${s} * ${d}`;
+                const at = () => `(${val(a)} + ${x})`;
+                switch (n.op) {
+                    case 'add':
+                        return plus(d, whole(b));
+                    case 'sub':
+                        return minus(d, whole(b));
+                    case 'neg':
+                        return d === null ? null : `-${d}`;
+                    case 'mul': {
+                        const e = whole(b);
+                        if (e === null) return by(val(b), d);
+                        if (d === null) return times(a, e);
+                        return `cmul(${val(a)}, ${e}) + cmul(${d}, ${val(b)} + ${s} * ${e})`;
+                    }
+                    case 'sqr':
+                        return `cmul(${d}, 2.0 * ${val(a)} + ${x})`;
+                    case 'div': {
+                        const e = whole(b);
+                        return `cdiv(${minus(d, e === null ? null : `cmul(${val(i)}, ${e})`)}, ${e === null ? val(b) : `${val(b)} + ${s} * ${e}`})`;
+                    }
+                    case 'part': {
+                        const e = whole(b);
+                        const q = e === null ? '' : ` + ${s} * ${e}`;
+                        return `(${minus(d, e === null ? null : `${val(i)} * ${e}`)}) / (${val(b)}${q})`;
+                    }
+                    case 'exp':
+                        return `cmul(${val(i)}, cmul(${d}, phi1(${x})))`;
+                    case 'sin':
+                        return `cmul(ccos(${val(a)} + 0.5 * ${x}), cmul(${d}, sinc(0.5 * ${x})))`;
+                    case 'cos':
+                        return `-cmul(csin(${val(a)} + 0.5 * ${x}), cmul(${d}, sinc(0.5 * ${x})))`;
+                    case 'log':
+                        lines.push(`crossing(${val(a)}, ${at()});`);
+                        return `cmul(cmul(${d}, ${inv(a)}), log1(${s} * cmul(${d}, ${inv(a)})))`;
+                    case 'sqrt':
+                        lines.push(`crossing(${val(a)}, ${at()});`);
+                        return `cdiv(${d}, ${val(i)} + csqrt(${at()}))`;
+                    case 'pow':
+                        lines.push(`crossing(${val(a)}, ${at()});`);
+                        return `(${val(a)} == vec2(0.0) ? (${s} > 0.0 ? cpow(${x}, ${val(b)}) / ${s} : vec2(0.0)) : cmul(cmul(${val(i)}, cmul(${d}, ${inv(a)})), pow1(${s} * cmul(${d}, ${inv(a)}), ${val(b)})))`;
+                    case 'abs':
+                        return `vec2(abs1(${val(a)}, ${d}, ${s}), 0.0)`;
+                    case 'conj':
+                        return `vec2(${d}.x, -${d}.y)`;
+                    case 're':
+                        return `vec2(${d}.x, 0.0)`;
+                    case 'im':
+                        return `vec2(${d}.y, 0.0)`;
+                    default:
+                        throw new Error(`no difference rule for ${n.op}`);
+                }
+            });
 
         // g'(a) for the one-argument functions
-        const slope = (i) => once('g', i, () => {
-            const n = nodes[i], a = n.a;
-            switch (n.op) {
-                case 'sqr': return `2.0 * ${val(a)}`;
-                case 'exp': return val(i);
-                case 'sin': return `ccos(${val(a)})`;
-                case 'cos': return `-csin(${val(a)})`;
-                case 'log': return inv(a);
-                case 'sqrt': return `0.5 * ${inv(i)}`;
-                case 'pow': return `(${val(a)} == vec2(0.0) ? vec2(0.0) : cmul(${val(n.b)}, cmul(${val(i)}, ${inv(a)})))`;
-                default: throw new Error(`no derivative rule for ${n.op}`);
-            }
-        });
-        const linear = (i) => once('l', i, () => {
-            const n = nodes[i], l = leaf(i, 'l');
-            if (l !== undefined) return l;
-            const a = linear(n.a), b = n.b === undefined ? null : linear(n.b);
-            switch (n.op) {
-                case 'add': return plus(a, b);
-                case 'sub': return minus(a, b);
-                case 'neg': return a === null ? null : `-${a}`;
-                case 'mul': return plus(times(n.a, b), by(val(n.b), a));
-                case 'div': { const q = by(val(i), b), t = minus(a, q); return t === null ? null : `cdiv(${t}, ${val(n.b)})`; }
-                default: return by(slope(i), a);
-            }
-        });
-        const rest = (i) => once('r', i, () => {
-            const n = nodes[i], l = leaf(i, 'r');
-            if (l !== undefined) return l;
-            const a = n.a, b = n.b, ra = rest(a), rb = b === undefined ? null : rest(b);
-            const D = () => total(a, true), x = () => `(${s} * ${D()})`, sq = () => once('q', a, () => `csqr(${D()})`);
-            switch (n.op) {
-                case 'add': return plus(ra, rb);
-                case 'sub': return minus(ra, rb);
-                case 'neg': return ra === null ? null : `-${ra}`;
-                case 'mul': { const cross = D() === null || total(b, true) === null ? null : `cmul(${D()}, ${total(b, true)})`; return plus(plus(times(a, rb), by(val(b), ra)), cross); }
-                case 'sqr': return ra === null ? sq() : `cmul(2.0 * ${val(a)}, ${ra}) + ${sq()}`;
-                case 'div': {
-                    const Db = total(b, true);
-                    const top = minus(minus(ra, by(val(i), rb)), Db === null || linear(i) === null ? null : `cmul(${linear(i)}, ${Db})`);
-                    return top === null ? null : `cdiv(${top}, ${Db === null ? val(b) : `${val(b)} + ${s} * ${Db}`})`;
+        const slope = (i) =>
+            once('g', i, () => {
+                const n = nodes[i];
+                const a = n.a;
+                switch (n.op) {
+                    case 'sqr':
+                        return `2.0 * ${val(a)}`;
+                    case 'exp':
+                        return val(i);
+                    case 'sin':
+                        return `ccos(${val(a)})`;
+                    case 'cos':
+                        return `-csin(${val(a)})`;
+                    case 'log':
+                        return inv(a);
+                    case 'sqrt':
+                        return `0.5 * ${inv(i)}`;
+                    case 'pow':
+                        return `(${val(a)} == vec2(0.0) ? vec2(0.0) : cmul(${val(n.b)}, cmul(${val(i)}, ${inv(a)})))`;
+                    default:
+                        throw new Error(`no derivative rule for ${n.op}`);
                 }
-                case 'exp': return plus(by(val(i), ra), `cmul(${val(i)}, cmul(${sq()}, phi2(${x()})))`);
-                case 'sin': return plus(by(slope(i), ra), `cmul(${sq()}, cmul(${val(i)}, cos2(${x()})) + cmul(${slope(i)}, cmul(${x()}, sin3(${x()}))))`);
-                case 'cos': return plus(by(slope(i), ra), `cmul(${sq()}, cmul(${val(i)}, cos2(${x()})) + cmul(${slope(i)}, cmul(${x()}, sin3(${x()}))))`);
-                case 'log': cut(a); return plus(by(slope(i), ra), `cmul(csqr(cmul(${D()}, ${inv(a)})), log2c(cmul(${x()}, ${inv(a)})))`);
-                case 'sqrt': cut(a); return plus(by(slope(i), ra), `-cdiv(${sq()}, cmul(2.0 * ${val(i)}, csqr(${val(i)} + csqrt(${moved(a)}))))`);
-                case 'pow': cut(a); return `(${val(a)} == vec2(0.0) ? (${s} > 1e-18 ? cpow(${x()}, ${val(b)}) / (${s} * ${s}) : vec2(0.0)) : ${plus(by(slope(i), ra), `cmul(cmul(${val(i)}, csqr(cmul(${D()}, ${inv(a)}))), pow2(cmul(${x()}, ${inv(a)}), ${val(b)}))`)})`;
-                default: throw new Error(`no second-order rule for ${n.op}`);
-            }
-        });
+            });
+        const linear = (i) =>
+            once('l', i, () => {
+                const n = nodes[i];
+                const l = leaf(i, 'l');
+                if (l !== undefined) return l;
+                const a = linear(n.a);
+                const b = n.b === undefined ? null : linear(n.b);
+                switch (n.op) {
+                    case 'add':
+                        return plus(a, b);
+                    case 'sub':
+                        return minus(a, b);
+                    case 'neg':
+                        return a === null ? null : `-${a}`;
+                    case 'mul':
+                        return plus(times(n.a, b), by(val(n.b), a));
+                    case 'div': {
+                        const q = by(val(i), b);
+                        const t = minus(a, q);
+                        return t === null ? null : `cdiv(${t}, ${val(n.b)})`;
+                    }
+                    default:
+                        return by(slope(i), a);
+                }
+            });
+        const rest = (i) =>
+            once('r', i, () => {
+                const n = nodes[i];
+                const l = leaf(i, 'r');
+                if (l !== undefined) return l;
+                const a = n.a;
+                const b = n.b;
+                const ra = rest(a);
+                const rb = b === undefined ? null : rest(b);
+                const D = () => total(a, true);
+                const x = () => `(${s} * ${D()})`;
+                const sq = () => once('q', a, () => `csqr(${D()})`);
+                switch (n.op) {
+                    case 'add':
+                        return plus(ra, rb);
+                    case 'sub':
+                        return minus(ra, rb);
+                    case 'neg':
+                        return ra === null ? null : `-${ra}`;
+                    case 'mul': {
+                        const cross =
+                            D() === null || total(b, true) === null ? null : `cmul(${D()}, ${total(b, true)})`;
+                        return plus(plus(times(a, rb), by(val(b), ra)), cross);
+                    }
+                    case 'sqr':
+                        return ra === null ? sq() : `cmul(2.0 * ${val(a)}, ${ra}) + ${sq()}`;
+                    case 'div': {
+                        const Db = total(b, true);
+                        const top = minus(
+                            minus(ra, by(val(i), rb)),
+                            Db === null || linear(i) === null ? null : `cmul(${linear(i)}, ${Db})`,
+                        );
+                        return top === null
+                            ? null
+                            : `cdiv(${top}, ${Db === null ? val(b) : `${val(b)} + ${s} * ${Db}`})`;
+                    }
+                    case 'exp':
+                        return plus(by(val(i), ra), `cmul(${val(i)}, cmul(${sq()}, phi2(${x()})))`);
+                    case 'sin':
+                        return plus(
+                            by(slope(i), ra),
+                            `cmul(${sq()}, cmul(${val(i)}, cos2(${x()})) + cmul(${slope(i)}, cmul(${x()}, sin3(${x()}))))`,
+                        );
+                    case 'cos':
+                        return plus(
+                            by(slope(i), ra),
+                            `cmul(${sq()}, cmul(${val(i)}, cos2(${x()})) + cmul(${slope(i)}, cmul(${x()}, sin3(${x()}))))`,
+                        );
+                    case 'log':
+                        cut(a);
+                        return plus(
+                            by(slope(i), ra),
+                            `cmul(csqr(cmul(${D()}, ${inv(a)})), log2c(cmul(${x()}, ${inv(a)})))`,
+                        );
+                    case 'sqrt':
+                        cut(a);
+                        return plus(
+                            by(slope(i), ra),
+                            `-cdiv(${sq()}, cmul(2.0 * ${val(i)}, csqr(${val(i)} + csqrt(${moved(a)}))))`,
+                        );
+                    case 'pow':
+                        cut(a);
+                        return `(${val(a)} == vec2(0.0) ? (${s} > 1e-18 ? cpow(${x()}, ${val(b)}) / (${s} * ${s}) : vec2(0.0)) : ${plus(by(slope(i), ra), `cmul(cmul(${val(i)}, csqr(cmul(${D()}, ${inv(a)}))), pow2(cmul(${x()}, ${inv(a)}), ${val(b)}))`)})`;
+                    default:
+                        throw new Error(`no second-order rule for ${n.op}`);
+                }
+            });
         return { lines, whole, rest, linear };
     }
 
@@ -240,30 +408,65 @@ export function deltaCode(program) {
         const n = nodes[i];
         if (n.op === 'const') return kind === 'v' ? `u_k[${n.k}]` : null;
         if (n.op === 'z') return { v: 'Z', d: 'w', l: 'w', r: null }[kind];
-        if (isTree(i)) { const j = treeOf(i); return { v: `u_tree[${j}]`, d: `td${j}`, l: `tl${j}`, r: nodes[i].op === 'c' ? null : `tr${j}` }[kind]; }
+        if (isTree(i)) {
+            const j = treeOf(i);
+            return { v: `u_tree[${j}]`, d: `td${j}`, l: `tl${j}`, r: nodes[i].op === 'c' ? null : `tr${j}` }[kind];
+        }
         return undefined;
     };
 
-    let step = null, remainder = null;
+    let step = null;
+    let remainder = null;
     const exact = program.analytic && !program.simple;
-    if (!exact) { const e = emitter('', inLoop, 's'); const r = e.whole(root); step = { lines: e.lines, result: r ?? 'vec2(0.0)' }; }
-    if (program.analytic) { const e = emitter('', inLoop, 's'); const r = e.rest(root); remainder = { lines: e.lines, result: r ?? 'vec2(0.0)' }; }
+    if (!exact) {
+        const e = emitter('', inLoop, 's');
+        const r = e.whole(root);
+        step = { lines: e.lines, result: r ?? 'vec2(0.0)' };
+    }
+    if (program.analytic) {
+        const e = emitter('', inLoop, 's');
+        const r = e.rest(root);
+        remainder = { lines: e.lines, result: r ?? 'vec2(0.0)' };
+    }
 
     // the c-only subtrees, differenced at the scale of the pixel offset itself
-    const outer = emitter('c', (i, kind) => {
-        const n = nodes[i];
-        if (n.op === 'const') return kind === 'v' ? `u_k[${n.k}]` : null;
-        if (n.op === 'c') return { v: 'u_c', d: 'pos', l: 'pos', r: null }[kind];
-        return undefined;
-    }, 's0');
+    const outer = emitter(
+        'c',
+        (i, kind) => {
+            const n = nodes[i];
+            if (n.op === 'const') return kind === 'v' ? `u_k[${n.k}]` : null;
+            if (n.op === 'c') return { v: 'u_c', d: 'pos', l: 'pos', r: null }[kind];
+            return undefined;
+        },
+        's0',
+    );
     const prep = trees.map((i) => {
         if (nodes[i].op === 'c') return ['pos', null];
         return program.analytic ? [outer.linear(i), outer.rest(i)] : [outer.whole(i), null];
     });
     const has = (j) => prep[j][1] !== null;
     const globals = trees.map((_, j) => `vec2 TL${j}, TR${j}, tl${j}, tr${j}, td${j};`).join('\n');
-    const prepare = [...outer.lines, ...trees.map((_, j) => `TL${j} = ${prep[j][0] ?? 'vec2(0.0)'}; TR${j} = ${prep[j][1] ?? 'vec2(0.0)'};`)].join('\n  ');
-    const rescale = trees.map((_, j) => `tl${j} = TL${j} * k; tr${j} = ${has(j) ? `TR${j} * k * k` : 'vec2(0.0)'}; td${j} = tl${j}${has(j) ? ` + s * tr${j}` : ''};`).join('\n  ');
-    const fn = (name, code) => (code ? `vec2 ${name}(vec2 Z, vec2 w) {\n  ${code.lines.join('\n  ')}\n  return ${code.result};\n}` : '');
-    return { math: DELTA_MATH, globals, prepare, rescale, trees, exact, stepFn: fn('stepDelta', step), restFn: fn('restDelta', remainder), hasRest: !!remainder };
+    const prepare = [
+        ...outer.lines,
+        ...trees.map((_, j) => `TL${j} = ${prep[j][0] ?? 'vec2(0.0)'}; TR${j} = ${prep[j][1] ?? 'vec2(0.0)'};`),
+    ].join('\n  ');
+    const rescale = trees
+        .map(
+            (_, j) =>
+                `tl${j} = TL${j} * k; tr${j} = ${has(j) ? `TR${j} * k * k` : 'vec2(0.0)'}; td${j} = tl${j}${has(j) ? ` + s * tr${j}` : ''};`,
+        )
+        .join('\n  ');
+    const fn = (name, code) =>
+        code ? `vec2 ${name}(vec2 Z, vec2 w) {\n  ${code.lines.join('\n  ')}\n  return ${code.result};\n}` : '';
+    return {
+        math: DELTA_MATH,
+        globals,
+        prepare,
+        rescale,
+        trees,
+        exact,
+        stepFn: fn('stepDelta', step),
+        restFn: fn('restDelta', remainder),
+        hasRest: !!remainder,
+    };
 }

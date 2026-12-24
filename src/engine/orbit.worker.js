@@ -2,30 +2,48 @@
 // interrupts whatever is running.
 import { OrbitBuilder } from './orbit.js';
 
-let builder = null, id = 0;
+const SLICE = 24; // ms to work between looks at the mailbox
+
 const channel = new MessageChannel();
+let builder = null;
+let id = 0;
+
+function finish(message, buffers = []) {
+    builder = null;
+    self.postMessage({ id, ...message }, buffers);
+}
+
+function fail(error) {
+    finish({ error: String(error?.message || error) });
+}
 
 channel.port1.onmessage = () => {
     if (!builder) return;
     try {
-        if (!builder.run(24)) {
-            self.postMessage({ id, progress: builder.length });
-            channel.port2.postMessage(0);
+        if (!builder.run(SLICE)) {
+            channel.port2.postMessage(null);
             return;
         }
         const result = builder.finish();
-        const buffers = [result.orbit, result.rare, result.bla.coef, result.bla.square, result.bla.meta, ...(result.ab ? [result.ab] : [])].map((a) => a.buffer);
-        self.postMessage({ id, result }, buffers);
+        const { orbit, rare, ab, bla } = result;
+        const arrays = [orbit, rare, bla.coef, bla.square, bla.meta];
+        if (ab) arrays.push(ab);
+        finish(
+            { result },
+            arrays.map((a) => a.buffer),
+        );
     } catch (error) {
-        self.postMessage({ id, error: String(error?.message || error) });
+        fail(error);
     }
-    builder = null;
 };
 
 self.onmessage = ({ data }) => {
-    if (data.cancel) { builder = null; return; }
     const idle = !builder;
-    ({ id } = data);
-    try { builder = new OrbitBuilder(data.job); } catch (error) { builder = null; self.postMessage({ id, error: String(error?.message || error) }); return; }
-    if (idle) channel.port2.postMessage(0);
+    id = data.id;
+    try {
+        builder = new OrbitBuilder(data.job);
+        if (idle) channel.port2.postMessage(null);
+    } catch (error) {
+        fail(error);
+    }
 };

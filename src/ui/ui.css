@@ -1,0 +1,1292 @@
+/* The interface around the picture. The picture is the loud part: everything here is slate, with one
+   blue for what's active.
+
+   What stays is docked to an edge of the window: square where it meets it, rounded where it doesn't.
+   What comes and goes (sharing, messages) grows out of whatever brought it up. When nobody has moved
+   for a while, all of it steps back towards its edge and leaves the picture alone. */
+@import '@fontsource-variable/hanken-grotesk/wght.css';
+@import '@fontsource-variable/stix-two-text/wght.css';
+@import '@fontsource-variable/stix-two-text/wght-italic.css';
+
+*,
+::before,
+::after {
+    box-sizing: border-box;
+}
+html,
+body {
+    height: 100%;
+    margin: 0;
+    background: #020203;
+    overscroll-behavior: none;
+}
+
+.app,
+.opening {
+    --slate: rgb(23 32 47 / 0.96);
+    --well: rgb(9 14 24 / 0.55);
+    --raised: rgb(148 178 228 / 0.1);
+    --raised-more: rgb(148 178 228 / 0.18);
+    --line: rgb(156 184 230 / 0.13);
+    --text: #e9eff9;
+    --soft: #a9b7cd;
+    --faint: #8493ab;
+    --blue: #3f83f8;
+    --blue-more: #5c98ff;
+    --red: #ff9d95;
+    --serif: 'STIX Two Text Variable', 'STIX Two Text', 'Times New Roman', serif;
+    --sans: 'Hanken Grotesk Variable', system-ui, sans-serif;
+    --shadow: 0 0 28px rgb(3 7 14 / 0.38);
+    --ease: cubic-bezier(0.22, 0.8, 0.24, 1);
+    --panel: 300px;
+    --rail: 54px;
+    --left: 0px;
+    --right: var(--rail); /* how much of the picture is covered on either side */
+    --thumb: 16px;
+    --reach: 34px; /* least height of anything to press */
+    position: fixed;
+    inset: 0;
+    overflow: hidden;
+    font: 450 14px/1.4 var(--sans);
+    color: var(--text);
+    background: #020203;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-text-size-adjust: 100%;
+}
+.app.compact {
+    --thumb: 22px;
+    --reach: 44px;
+}
+.app.wide.opened {
+    --left: var(--panel);
+}
+.app.narrow {
+    --right: 0px;
+    --dock: calc(58px + env(safe-area-inset-bottom));
+}
+.opening {
+    display: grid;
+    place-items: center;
+}
+
+/* (:where, so that any class says more than these) */
+:where(.app) :is(button, input) {
+    font: inherit;
+    color: inherit;
+    background: none;
+    border: 0;
+    padding: 0;
+    margin: 0;
+}
+:where(.app) button {
+    cursor: pointer;
+    touch-action: manipulation;
+    user-select: none;
+    -webkit-user-select: none;
+}
+:where(.app) button:disabled {
+    cursor: default;
+}
+:where(.app) :is(button, input, a, [tabindex]):focus-visible {
+    outline: 2px solid var(--blue-more);
+    outline-offset: 2px;
+}
+:where(.app) i {
+    font-family: var(--serif);
+    font-style: italic;
+}
+:where(.app) b {
+    font-weight: 600;
+}
+:where(.app) :is(sup, sub) {
+    font-size: 0.72em;
+    line-height: 0;
+}
+:where(.app) sup {
+    vertical-align: 0.48em;
+}
+:where(.app) sub {
+    vertical-align: -0.25em;
+}
+:where(.app) kbd {
+    font: 500 11px/1 var(--sans);
+    padding: 3px 5px;
+    min-width: 18px;
+    display: inline-block;
+    text-align: center;
+    border-radius: 5px;
+    color: var(--text);
+    background: var(--raised-more);
+}
+:where(.app) svg {
+    flex: none;
+}
+
+/* ---- the picture ---- */
+
+.picture,
+.picture canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+}
+.picture canvas {
+    display: block;
+    background: #020203;
+    cursor: grab;
+    touch-action: none;
+}
+.picture canvas:active {
+    cursor: grabbing;
+}
+.diving .picture canvas {
+    cursor: crosshair;
+}
+.bare .picture canvas {
+    cursor: none;
+}
+/* (hidden when not in use, as even an invisible layer this size takes a phone time to draw) */
+.picture .veil {
+    pointer-events: none;
+    opacity: 0;
+    visibility: hidden;
+    transition:
+        opacity 0.6s ease-out,
+        visibility 0s 0.6s;
+}
+.picture .veil.drawn {
+    opacity: 1;
+    visibility: visible;
+    transition: none;
+}
+.failure {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    translate: -50% -50%;
+    width: min(320px, 80vw);
+    padding: 18px 20px;
+    border-radius: 14px;
+    background: var(--slate);
+    box-shadow: var(--shadow);
+}
+
+/* ---- what's docked around it ---- */
+
+/* They leave without hurry and come back at once. --away is the way out, towards their edge. */
+.chrome {
+    position: absolute;
+    z-index: 2;
+    background: var(--slate);
+    border: 0 solid var(--line);
+    box-shadow: var(--shadow);
+    animation: arrive 0.6s ease-out backwards;
+}
+.chrome,
+.depth {
+    transition:
+        opacity 0.13s ease-out,
+        transform 0.3s var(--ease),
+        translate 0.35s var(--ease),
+        left 0.35s var(--ease),
+        visibility 0s;
+}
+.bare :is(.chrome, .depth) {
+    opacity: 0;
+    visibility: hidden;
+    transform: translate(var(--away));
+    transition:
+        opacity 0.5s ease,
+        transform 0.6s ease,
+        visibility 0s 0.5s;
+}
+@keyframes arrive {
+    from {
+        opacity: 0;
+        transform: translate(var(--away));
+    }
+}
+
+.marble {
+    display: block;
+    flex: none;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: var(--raised) center / cover;
+}
+.marble.ready {
+    animation: appear 0.4s;
+}
+@keyframes appear {
+    from {
+        opacity: 0;
+    }
+}
+
+.brand,
+.panel > header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+:is(.brand, .panel > header) .marble {
+    width: 26px;
+}
+.diving :is(.brand, .panel > header) .marble {
+    animation: swirl 9s linear infinite;
+}
+:is(.brand, .panel > header) b {
+    font: 600 19px/1 var(--serif);
+    letter-spacing: -0.005em;
+}
+@keyframes swirl {
+    to {
+        rotate: -1turn;
+    }
+}
+
+/* what's left of the panel while it's closed */
+.brand {
+    --away: -14px, 0;
+    top: 0;
+    left: 0;
+    height: calc(50px + env(safe-area-inset-top));
+    max-width: 100vw;
+    padding: env(safe-area-inset-top) 17px 0 calc(14px + env(safe-area-inset-left));
+    background: var(--slate);
+    border: solid var(--line);
+    border-width: 0 1px 1px 0;
+    border-radius: 0 0 15px 0;
+}
+.brand .formula {
+    color: var(--soft);
+    font-size: 16px;
+    overflow: hidden;
+    white-space: nowrap;
+    padding-left: 11px;
+    border-left: 1px solid var(--line);
+    pointer-events: none;
+}
+.brand:hover .formula {
+    color: var(--text);
+}
+
+.panel {
+    --away: -14px, 0;
+    inset: 0 auto 0 0;
+    width: var(--panel);
+    display: flex;
+    flex-direction: column;
+    border-right-width: 1px;
+}
+.panel:not(.open) {
+    visibility: hidden;
+    transform: translateX(-101%);
+    transition:
+        transform 0.35s var(--ease),
+        visibility 0s 0.35s;
+}
+.panel > header {
+    padding: 12px 8px 6px 16px;
+}
+.panel > header b {
+    flex: 1;
+}
+.panel > header button {
+    width: var(--reach);
+    height: var(--reach);
+    display: grid;
+    place-items: center;
+    border-radius: 10px;
+    color: var(--faint);
+}
+.panel > header button:hover {
+    color: var(--text);
+    background: var(--raised);
+}
+.scroll {
+    overflow: hidden auto;
+    overscroll-behavior: contain;
+    flex: 1;
+    padding: 6px 16px 14px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--raised-more) transparent;
+}
+.scroll > section + section {
+    margin-top: 16px;
+}
+
+.panel.sheet {
+    --away: 0, 14px;
+    inset: auto 0 var(--keyboard);
+    width: auto;
+    max-height: min(64%, 580px, 100% - var(--keyboard) - 60px);
+    z-index: 4;
+    border-width: 1px 0 0;
+    border-radius: 20px 20px 0 0;
+}
+.panel.sheet:not(.open) {
+    transform: translateY(101%);
+}
+.panel.sheet > header {
+    position: relative;
+    justify-content: flex-end;
+    padding: 2px 4px 0;
+    height: 40px;
+    touch-action: none;
+    cursor: grab;
+}
+.panel.sheet .grip {
+    position: absolute;
+    top: 9px;
+    left: 50%;
+    translate: -50%;
+    width: 38px;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--raised-more);
+}
+.panel.sheet .scroll {
+    padding: 0 16px calc(18px + env(safe-area-inset-bottom));
+}
+.compact .panel:not(.sheet) {
+    z-index: 4;
+    padding-left: env(safe-area-inset-left);
+}
+
+.panel h2,
+.setting h3 {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 13.5px;
+    font-weight: 600;
+    margin: 0 0 9px;
+}
+.panel output {
+    font-weight: 450;
+    color: var(--soft);
+    font-variant-numeric: tabular-nums;
+}
+
+/* ---- the equation ---- */
+
+.entry {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-height: 62px;
+    padding: 8px 14px;
+    border-radius: 13px;
+    background: var(--well);
+    box-shadow: 0 0 0 1px var(--line) inset;
+    cursor: text;
+    font-size: 23px;
+    transition: box-shadow 0.2s;
+}
+.entry:focus-within {
+    box-shadow: 0 0 0 1.5px var(--blue) inset;
+}
+.entry.wrong {
+    box-shadow: 0 0 0 1.5px rgb(255 157 149 / 0.55) inset;
+}
+.entry .maps {
+    flex: none;
+    font-family: var(--serif);
+    font-size: 19px;
+    color: var(--faint);
+}
+.app .mq-editable-field,
+.app .mq-math-mode {
+    font-size: inherit;
+}
+.app .mq-editable-field {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    cursor: text;
+}
+.app .mq-editable-field.mq-focused {
+    box-shadow: none;
+}
+.app .mq-editable-field .mq-cursor {
+    border-color: var(--blue-more);
+}
+.app .mq-editable-field > .mq-root-block {
+    padding: 3px 1px;
+    overflow: auto hidden;
+    scrollbar-width: none;
+}
+.app .mq-math-mode,
+.app .mq-math-mode :is(var, .mq-root-block, .mq-text-mode, .mq-operator-name) {
+    font-family: var(--serif);
+}
+.app .mq-math-mode .mq-selection,
+.app .mq-math-mode .mq-selection * {
+    background: var(--blue) !important;
+    color: #fff !important;
+    border-color: #fff !important;
+}
+.app .mq-textarea textarea {
+    font-size: 16px;
+} /* any smaller and iPhones zoom the page in */
+.app .formula.mq-math-mode {
+    cursor: inherit;
+}
+.app .formula .mq-root-block {
+    padding: 0;
+}
+
+.offer {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    width: 100%;
+    min-height: var(--reach);
+    margin-top: 8px;
+    border-radius: 10px;
+    background: var(--blue);
+    font-weight: 600;
+    animation: appear 0.25s;
+}
+.offer i {
+    font-size: 17px;
+    font-weight: 500;
+}
+.offer:hover {
+    background: var(--blue-more);
+}
+.complaint {
+    margin: 8px 2px 0;
+    font-size: 13px;
+    color: var(--red);
+    animation: appear 0.25s 0.9s backwards;
+}
+
+.keys,
+.fold {
+    display: grid;
+    grid-template-rows: 0fr;
+    transition: grid-template-rows 0.32s var(--ease);
+}
+:is(.keys, .fold) > div {
+    overflow: hidden;
+    min-height: 0;
+    visibility: hidden;
+    transition: visibility 0s 0.3s;
+}
+.equation:focus-within .keys,
+.open > .fold {
+    grid-template-rows: 1fr;
+}
+:is(.equation:focus-within .keys, .open > .fold) > div {
+    visibility: visible;
+    transition: none;
+}
+.grid {
+    display: grid;
+    grid-template-columns: repeat(8, 1fr);
+    gap: 4px;
+    padding-top: 8px;
+}
+.grid button {
+    height: var(--reach);
+    border-radius: 8px;
+    background: var(--raised);
+    font: 450 15px/1 var(--serif);
+    display: grid;
+    place-items: center;
+}
+.grid .fraction {
+    display: inline-grid;
+    justify-items: center;
+    font-size: 12px;
+    line-height: 13px;
+}
+.grid .fraction i:first-child {
+    border-bottom: 1px solid currentColor;
+    padding: 0 2px;
+}
+.grid .over {
+    text-decoration: overline;
+}
+:is(.grid, .examples) button:hover {
+    background: var(--raised-more);
+}
+:is(.grid, .examples) button:active {
+    background: var(--blue);
+}
+.examples {
+    display: flex;
+    gap: 5px;
+    margin-top: 7px;
+    padding-bottom: 1px;
+    overflow: auto hidden;
+    scrollbar-width: none;
+    mask: linear-gradient(90deg, #000 calc(100% - 26px), transparent);
+    padding-right: 22px;
+}
+.examples button {
+    flex: none;
+    height: max(34px, var(--reach));
+    padding: 0 11px;
+    border-radius: 9px;
+    background: var(--raised);
+    font-size: 15px;
+}
+.examples .formula {
+    pointer-events: none;
+}
+
+/* ---- sliders and the like ---- */
+
+.slider {
+    appearance: none;
+    -webkit-appearance: none;
+    display: block;
+    flex: 1;
+    width: 100%;
+    min-width: 0;
+    height: max(26px, var(--reach) - 8px);
+    cursor: pointer;
+    touch-action: pan-y;
+}
+.slider {
+    background: linear-gradient(90deg, var(--blue) 50%, var(--raised-more) 50%) calc((1 - var(--at)) * 100%) 50% /
+        calc(200% - var(--thumb)) 4px no-repeat;
+}
+.slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: var(--thumb);
+    height: var(--thumb);
+    border-radius: 50%;
+    background: #f4f7fd;
+    border: 0;
+    box-shadow: 0 1px 5px rgb(3 7 14 / 0.55);
+    transition: box-shadow 0.15s;
+}
+.slider::-moz-range-thumb {
+    width: var(--thumb);
+    height: var(--thumb);
+    border-radius: 50%;
+    background: #f4f7fd;
+    border: 0;
+    box-shadow: 0 1px 5px rgb(3 7 14 / 0.55);
+}
+.slider:hover::-webkit-slider-thumb {
+    box-shadow:
+        0 0 0 5px rgb(92 152 255 / 0.22),
+        0 1px 5px rgb(3 7 14 / 0.55);
+}
+.slider:active::-webkit-slider-thumb {
+    box-shadow:
+        0 0 0 7px rgb(92 152 255 / 0.34),
+        0 1px 5px rgb(3 7 14 / 0.55);
+}
+.slider:focus-visible {
+    outline: 0;
+}
+.slider:focus-visible::-webkit-slider-thumb {
+    box-shadow: 0 0 0 3px var(--blue-more);
+}
+
+.number {
+    width: 62px;
+    height: calc(var(--reach) - 6px);
+    padding: 0 7px;
+    border-radius: 8px;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    background: var(--well);
+    box-shadow: 0 0 0 1px var(--line) inset;
+    transition: box-shadow 0.15s;
+}
+.number:hover {
+    box-shadow: 0 0 0 1px var(--raised-more) inset;
+}
+.number:focus {
+    outline: 0;
+    box-shadow: 0 0 0 1.5px var(--blue) inset;
+}
+.compact .number {
+    font-size: 16px;
+}
+
+.segments {
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(var(--n), 1fr);
+    padding: 3px;
+    border-radius: 11px;
+    background: var(--well);
+    box-shadow: 0 0 0 1px var(--line) inset;
+}
+.segments::before {
+    content: '';
+    position: absolute;
+    inset: 3px auto 3px 3px;
+    width: calc((100% - 6px) / var(--n));
+    border-radius: 8px;
+    background: var(--blue);
+    translate: calc(var(--at) * 100%);
+    transition: translate 0.3s var(--ease);
+}
+.segments label {
+    position: relative;
+    display: grid;
+    place-items: center;
+    min-height: calc(var(--reach) - 6px);
+    font-weight: 550;
+    font-size: 13.5px;
+    color: var(--soft);
+    cursor: pointer;
+    white-space: nowrap;
+    transition: color 0.2s;
+}
+.segments label:hover,
+.segments label:has(:checked) {
+    color: #fff;
+}
+:is(.segments, .palette) input {
+    position: absolute;
+    inset: 0;
+    opacity: 0;
+    appearance: none;
+    -webkit-appearance: none;
+    cursor: pointer;
+}
+.segments label:has(:focus-visible) {
+    outline: 2px solid var(--blue-more);
+    outline-offset: 2px;
+    border-radius: 8px;
+}
+
+/* ---- variables ---- */
+
+.variable {
+    padding: 6px 8px;
+    border-radius: 13px;
+    background: var(--raised);
+}
+.variable + .variable {
+    margin-top: 6px;
+}
+.row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.variable .name {
+    font-size: 18px;
+    line-height: 1;
+    min-width: 0.6em;
+    text-align: center;
+}
+.variable button {
+    flex: none;
+    width: calc(var(--reach) - 4px);
+    height: calc(var(--reach) - 4px);
+    display: grid;
+    place-items: center;
+    border-radius: 9px;
+    color: var(--soft);
+}
+.variable button:hover {
+    color: var(--text);
+    background: var(--raised-more);
+}
+.variable .play {
+    background: var(--raised-more);
+    color: var(--text);
+}
+.variable .play[aria-pressed='true'] {
+    background: var(--blue);
+}
+.variable .more[aria-expanded='true'] {
+    color: var(--blue-more);
+}
+.variable .delete {
+    margin-left: auto;
+}
+.variable .delete:hover {
+    color: var(--red);
+}
+.variable .fold > div > * {
+    margin-top: 7px;
+}
+.variable .fold > div {
+    padding: 0 1px;
+    font-size: 13px;
+    color: var(--soft);
+}
+.variable .fold > div > :last-child {
+    margin-bottom: 3px;
+}
+.variable .amount {
+    width: 40px;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+.variable .segments label {
+    font-size: 12.5px;
+}
+
+/* ---- julia sets ---- */
+
+.map {
+    margin-top: 9px;
+}
+.chart {
+    position: relative;
+    border-radius: 12px;
+    overflow: hidden;
+    cursor: crosshair;
+    touch-action: none;
+    background: #0e1524;
+    box-shadow: 0 0 0 1px var(--line);
+}
+.chart canvas {
+    display: block;
+    width: 100%;
+    height: auto;
+}
+.chart .point {
+    position: absolute;
+    width: 17px;
+    height: 17px;
+    margin: -8.5px;
+    border-radius: 50%;
+    border: 2px solid #fff;
+    background: var(--blue);
+    box-shadow:
+        0 0 0 1px rgb(3 7 14 / 0.6),
+        0 0 0 7px rgb(92 152 255 / 0.28);
+    pointer-events: none;
+}
+.map p {
+    display: flex;
+    justify-content: space-between;
+    margin: 7px 1px 0;
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+}
+.map p b {
+    font-weight: 450;
+}
+.map p span {
+    color: var(--faint);
+}
+
+/* ---- colors ---- */
+
+.palette {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    gap: 7px;
+    margin: 0 -1px;
+}
+.palette label {
+    position: relative;
+    display: block;
+    border-radius: 50%;
+}
+.palette .marble {
+    transition:
+        scale 0.25s var(--ease),
+        box-shadow 0.2s;
+    box-shadow: 0 1px 4px rgb(3 7 14 / 0.5);
+}
+.palette label:hover .marble {
+    scale: 1.12;
+}
+.palette label:has(:checked) .marble {
+    box-shadow:
+        0 0 0 2.5px #1a2436,
+        0 0 0 4.5px var(--blue-more);
+}
+.palette label:has(:focus-visible) .marble {
+    box-shadow:
+        0 0 0 2.5px #1a2436,
+        0 0 0 5px #fff;
+}
+
+/* ---- fine tuning ---- */
+
+.tuning {
+    border-top: 1px solid var(--line);
+    margin: 16px -16px -14px;
+    padding: 0 16px;
+}
+.toggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    height: max(42px, var(--reach));
+    font-weight: 600;
+    font-size: 13.5px;
+    color: var(--soft);
+}
+.toggle:hover {
+    color: var(--text);
+}
+.toggle svg {
+    transition: rotate 0.3s var(--ease);
+}
+.open > .toggle svg {
+    rotate: 180deg;
+}
+.setting {
+    padding: 4px 0 14px;
+}
+.setting h3 {
+    margin: 0 0 3px;
+    min-height: 28px;
+}
+.setting p {
+    margin: 1px 0 0;
+    font-size: 12.5px;
+    color: var(--faint);
+}
+
+/* ---- tools ---- */
+
+.tool {
+    position: relative;
+    width: 38px;
+    height: 38px;
+    display: grid;
+    place-items: center;
+    border-radius: 11px;
+    color: var(--soft);
+    transition:
+        color 0.15s,
+        background 0.15s,
+        scale 0.15s;
+}
+.tool:hover {
+    color: var(--text);
+    background: var(--raised);
+}
+.tool:active {
+    scale: 0.92;
+}
+.tool[aria-expanded='true'] {
+    color: #fff;
+    background: var(--raised-more);
+}
+.tool.dive {
+    color: #fff;
+    background: var(--blue);
+}
+.tool.dive:hover {
+    background: var(--blue-more);
+}
+/* down the right edge: taking it with you, moving around, and the page itself */
+.rail {
+    --away: 14px, 0;
+    inset: 0 0 0 auto;
+    width: calc(var(--rail) + env(safe-area-inset-right));
+    padding: 10px env(safe-area-inset-right) 10px 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    border-left-width: 1px;
+}
+.rail > div {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 5px;
+}
+.tip {
+    position: absolute;
+    right: calc(100% + 15px);
+    top: 50%;
+    translate: 4px -50%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 7px 6px 10px;
+    border-radius: 9px;
+    white-space: nowrap;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text);
+    background: var(--slate);
+    box-shadow: var(--shadow);
+    opacity: 0;
+    pointer-events: none;
+    transition:
+        opacity 0.12s,
+        translate 0.2s var(--ease);
+}
+.tip:not(:has(kbd)) {
+    padding-right: 10px;
+}
+@media (hover: hover) {
+    .rail .tool:is(:hover, :focus-visible):not([aria-expanded='true']) .tip {
+        opacity: 1;
+        translate: 0 -50%;
+        transition-delay: 0.25s;
+    }
+}
+
+/* along the bottom of a phone */
+.dock {
+    --away: 0, 14px;
+    inset: auto 0 0;
+    height: var(--dock);
+    padding: 0 6px env(safe-area-inset-bottom);
+    display: flex;
+    align-items: center;
+    justify-content: space-evenly;
+    border-top-width: 1px;
+}
+.compact .tool {
+    width: 44px;
+    height: 44px;
+    border-radius: 14px;
+}
+.dock .tool.dive {
+    width: 60px;
+}
+.dock .tip {
+    display: none;
+}
+
+/* ---- how deep it is ---- */
+
+/* a tab on the bottom edge, in the middle of what can be seen of the picture */
+.depth {
+    --away: 0, 14px;
+    position: absolute;
+    z-index: 1;
+    bottom: 0;
+    left: calc((100% + var(--left) - var(--right)) / 2);
+    translate: -50%;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 36px;
+    padding: 0 16px;
+    border: solid var(--line);
+    border-width: 1px 1px 0;
+    border-radius: 13px 13px 0 0;
+    white-space: nowrap;
+    background: var(--slate);
+    box-shadow: var(--shadow);
+    animation: arrive 0.6s ease-out backwards;
+}
+.depth strong {
+    font-weight: 600;
+    font-size: 15px;
+    font-variant-numeric: tabular-nums;
+}
+.depth .aside {
+    color: var(--soft);
+    font-size: 13px;
+}
+.depth .busy {
+    width: 0;
+    height: 7px;
+    margin-right: -10px;
+    border-radius: 50%;
+    background: var(--blue-more);
+    opacity: 0;
+    transition:
+        width 0.3s,
+        margin 0.3s,
+        opacity 0.3s;
+}
+.depth .busy.shown {
+    width: 7px;
+    margin-right: 0;
+    opacity: 1;
+    animation: breathe 1.4s ease-in-out infinite;
+}
+@keyframes breathe {
+    50% {
+        opacity: 0.3;
+    }
+}
+.depth.diving {
+    padding-right: 5px;
+}
+.flight {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+.flight .slider {
+    width: 96px;
+    flex: none;
+}
+.flight button {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 27px;
+    padding: 0 11px;
+    border-radius: 14px;
+    background: var(--raised-more);
+    font-weight: 550;
+    font-size: 13px;
+}
+.flight button:hover {
+    background: var(--blue);
+}
+.compact .flight button {
+    height: 34px;
+    border-radius: 17px;
+    padding: 0 14px;
+}
+.compact .depth {
+    min-height: 42px;
+}
+.narrow .depth {
+    bottom: var(--dock);
+    max-width: 100vw;
+}
+.narrow .depth.diving .aside {
+    display: none;
+}
+.narrow.opened :is(.depth, .dock) {
+    visibility: hidden;
+}
+
+/* ---- share ---- */
+
+/* out of the tools, next to its button */
+.share {
+    --away: 14px, 0;
+    z-index: 1;
+    top: 0;
+    right: calc(var(--rail) + env(safe-area-inset-right));
+    width: 284px;
+    padding: 10px;
+    border-width: 0 0 1px 1px;
+    border-radius: 0 0 0 18px;
+}
+.narrow .share {
+    --away: 0, 14px;
+    z-index: 3;
+    inset: auto 0 var(--dock);
+    width: auto;
+    padding: 12px 14px;
+    border-width: 1px 0 0;
+    border-radius: 20px 20px 0 0;
+}
+.share img {
+    display: block;
+    width: 100%;
+    aspect-ratio: 512 / 300;
+    object-fit: cover;
+    border-radius: 11px;
+}
+.share p {
+    margin: 10px 6px;
+    color: var(--soft);
+    font-size: 13.5px;
+}
+.share input {
+    width: 100%;
+    height: 36px;
+    padding: 0 10px;
+    border-radius: 10px;
+    font-size: 13px;
+    background: var(--well);
+    box-shadow: 0 0 0 1px var(--line) inset;
+    text-overflow: ellipsis;
+}
+.share .row {
+    margin-top: 7px;
+    gap: 7px;
+}
+.share button {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    width: 100%;
+    height: max(38px, var(--reach));
+    border-radius: 10px;
+    font-weight: 600;
+    background: var(--raised);
+}
+.share button:hover {
+    background: var(--raised-more);
+}
+.share .main {
+    background: var(--blue);
+}
+.share .main:hover:enabled {
+    background: var(--blue-more);
+}
+
+/* ---- saying things ---- */
+
+/* drops out of the top edge */
+.toast {
+    position: absolute;
+    z-index: 5;
+    top: 0;
+    left: calc((100% + var(--left) - var(--right)) / 2);
+    translate: -50% -110%;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: max-content;
+    max-width: min(420px, 100vw);
+    padding: calc(9px + env(safe-area-inset-top)) 18px 10px;
+    border: solid var(--line);
+    border-width: 0 1px 1px;
+    border-radius: 0 0 14px 14px;
+    background: var(--slate);
+    box-shadow: var(--shadow);
+    opacity: 0;
+    transition:
+        translate 0.35s var(--ease),
+        opacity 0.25s;
+    pointer-events: none;
+}
+.toast.shown {
+    opacity: 1;
+    translate: -50% 0;
+}
+.toast.problem {
+    color: var(--red);
+}
+.spinner {
+    width: 17px;
+    height: 17px;
+    border-radius: 50%;
+    border: 2px solid var(--raised-more);
+    border-top-color: var(--blue-more);
+    animation: turn 0.7s linear infinite;
+}
+@keyframes turn {
+    to {
+        rotate: 1turn;
+    }
+}
+
+.help {
+    width: min(540px, calc(100vw - 24px));
+    max-height: calc(100dvh - 24px);
+    margin: auto;
+    padding: 0;
+    border: 1px solid var(--line);
+    border-radius: 22px;
+    color: var(--text);
+    background: #17202f;
+    box-shadow: var(--shadow);
+    overflow: auto;
+}
+.help::backdrop {
+    background: rgb(3 6 12 / 0.55);
+}
+.help[open] {
+    animation: rise 0.35s var(--ease);
+}
+@keyframes rise {
+    from {
+        opacity: 0;
+        translate: 0 14px;
+    }
+}
+.help article {
+    position: relative;
+    outline: 0;
+    padding: 26px 28px 20px;
+    font-size: 14.5px;
+    line-height: 1.5;
+}
+.help .close {
+    position: absolute;
+    top: 14px;
+    right: 14px;
+    width: 40px;
+    height: 40px;
+    display: grid;
+    place-items: center;
+    border-radius: 12px;
+    color: var(--faint);
+}
+.help .close:hover {
+    color: var(--text);
+    background: var(--raised);
+}
+.help h2 {
+    margin: 0 44px 12px 0;
+    font: 600 23px/1.2 var(--serif);
+}
+.help h3 {
+    margin: 20px 0 8px;
+    font-size: 14.5px;
+    font-weight: 600;
+}
+.help p {
+    margin: 0 0 10px;
+    color: var(--soft);
+}
+.help :is(p, li) i {
+    font-size: 1.1em;
+    color: var(--text);
+}
+.help ul {
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 7px;
+    list-style: none;
+    color: var(--soft);
+}
+.help dl {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px 14px;
+    margin: 20px 0 0;
+    padding: 15px 0 0;
+    border-top: 1px solid var(--line);
+}
+.help dl div {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.help dt {
+    display: flex;
+    gap: 3px;
+}
+.help dd {
+    margin: 0;
+    font-size: 13px;
+    color: var(--soft);
+}
+.help footer {
+    display: flex;
+    justify-content: space-between;
+    margin-top: 20px;
+    padding-top: 14px;
+    border-top: 1px solid var(--line);
+    font-size: 13px;
+}
+.help footer a {
+    color: var(--faint);
+}
+.help footer a:hover {
+    color: var(--text);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .app *,
+    .app ::before {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+    }
+}

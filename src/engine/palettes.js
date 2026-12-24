@@ -6,8 +6,30 @@
 import { Program } from './gl.js';
 import { HEAD, STATUS } from './shaders.js';
 
-export const SCHEMES = ['Rainbow', 'Snowflake', 'Watercolors', 'Twinkling Stars', 'Psychedelics', 'Fire and Embers', 'Ocean Waves', 'Aurora Borealis', 'The Matrix', 'Midnight Gold', 'Ember and Ice', 'Orchid', 'Sea Glass', 'Ink'];
-export const ANIMATED = new Set(['Twinkling Stars', 'Psychedelics', 'Fire and Embers', 'Ocean Waves', 'Aurora Borealis', 'The Matrix']);
+export const SCHEMES = [
+    'Rainbow',
+    'Snowflake',
+    'Watercolors',
+    'Twinkling Stars',
+    'Psychedelics',
+    'Fire and Embers',
+    'Ocean Waves',
+    'Aurora Borealis',
+    'The Matrix',
+    'Midnight Gold',
+    'Ember and Ice',
+    'Orchid',
+    'Sea Glass',
+    'Ink',
+];
+export const ANIMATED = new Set([
+    'Twinkling Stars',
+    'Psychedelics',
+    'Fire and Embers',
+    'Ocean Waves',
+    'Aurora Borealis',
+    'The Matrix',
+]);
 
 export const SHADE_VERTEX = `${HEAD}
 layout(location = 0) in vec4 a_rect;   // x, y, w, h in texels, the same in source and target
@@ -105,8 +127,24 @@ void main() {
 
 // A palette as a small swirling marble: the count climbs by one full loop of colours per turn, like
 // the spirals it will be used on.
-const LOOPS = { Rainbow: 41.888, Psychedelics: 62.832, 'Midnight Gold': 62, 'Ember and Ice': 62, Orchid: 62, 'Sea Glass': 62, Ink: 88.571 };
-const REACH = { Snowflake: [3, 420], Watercolors: [0, 62], 'Twinkling Stars': [30, 260], 'Fire and Embers': [14, 3.2], 'Ocean Waves': [16, 12], 'Aurora Borealis': [10, 11], 'The Matrix': [6, 8] };
+const LOOPS = {
+    Rainbow: 41.888,
+    Psychedelics: 62.832,
+    'Midnight Gold': 62,
+    'Ember and Ice': 62,
+    Orchid: 62,
+    'Sea Glass': 62,
+    Ink: 88.571,
+};
+const REACH = {
+    Snowflake: [3, 420],
+    Watercolors: [0, 62],
+    'Twinkling Stars': [30, 260],
+    'Fire and Embers': [14, 3.2],
+    'Ocean Waves': [16, 12],
+    'Aurora Borealis': [10, 11],
+    'The Matrix': [6, 8],
+};
 const MARBLE_VERTEX = `${HEAD}
 out vec2 v_at;
 const vec2 P[4] = vec2[4](vec2(-1, -1), vec2(1, -1), vec2(-1, 1), vec2(1, 1));
@@ -132,8 +170,15 @@ void main() {
 /** Draws every palette's marble, as {name: ImageData}, once the shader has compiled in the background. */
 export async function drawMarbles(gl, size) {
     const program = new Program(gl, MARBLE_VERTEX, MARBLE_FRAGMENT);
-    while (!program.ready()) { if (gl.isContextLost()) return null; await new Promise((resolve) => { setTimeout(resolve, 30); }); }
-    const target = gl.createRenderbuffer(), fbo = gl.createFramebuffer(), marbles = {};
+    while (!program.ready()) {
+        if (gl.isContextLost()) return null;
+        await new Promise((resolve) => {
+            setTimeout(resolve, 30);
+        });
+    }
+    const target = gl.createRenderbuffer();
+    const fbo = gl.createFramebuffer();
+    const marbles = {};
     gl.bindRenderbuffer(gl.RENDERBUFFER, target);
     gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, size, size);
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
@@ -142,7 +187,13 @@ export async function drawMarbles(gl, size) {
     gl.disable(gl.BLEND);
     gl.bindVertexArray(null);
     SCHEMES.forEach((name, i) => {
-        program.use({ u_scheme: i, u_time: 0.9, u_loop: LOOPS[name] || 0, u_reach: REACH[name] || [0, 0], u_soft: 2 / size });
+        program.use({
+            u_scheme: i,
+            u_time: 0.9,
+            u_loop: LOOPS[name] || 0,
+            u_reach: REACH[name] || [0, 0],
+            u_soft: 2 / size,
+        });
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         const pixels = new Uint8ClampedArray(size * size * 4);
         gl.readPixels(0, 0, size, size, gl.RGBA, gl.UNSIGNED_BYTE, pixels);

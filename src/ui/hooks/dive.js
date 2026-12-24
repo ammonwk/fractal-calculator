@@ -1,0 +1,67 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { restForDive } from '../../fractal.js';
+import { Signal, clamp } from '../parts.jsx';
+import { number, paused } from '../variables.js';
+
+export const RATES = [0.2, 4]; // octaves per second a dive can go
+const RATE = 1;
+const GLIDE = 1100; // ms for a playing variable to come to rest when a dive starts
+
+/** Dives on and off. Returns {diving, rate, start, stop}, with `rate` a Signal to read and set. */
+export function useDive(cameraRef, fractalRef, patch) {
+    const [diving, setDiving] = useState(false);
+    const [rate] = useState(() => new Signal(RATE));
+
+    // A dive picks its way by looking ahead, which takes a formula that holds still.
+    const gliding = useRef(0);
+    useEffect(() => () => cancelAnimationFrame(gliding.current), []);
+    const settleVariables = useCallback(() => {
+        const { input, variables, julia } = fractalRef.current;
+        const [rest] = Object.entries(julia ? {} : restForDive(input, variables));
+        patch((f) => ({ variables: paused(f.variables) }));
+        if (!rest) return;
+        const [name, to] = rest;
+        const from = number(variables[name].value);
+        const since = performance.now();
+        const step = () => {
+            const t = Math.min(1, (performance.now() - since) / GLIDE);
+            const value = t < 1 ? from + (to - from) * t * t * (3 - 2 * t) : to;
+            patch((f) =>
+                f.variables[name] ? { variables: { ...f.variables, [name]: { ...f.variables[name], value } } } : {},
+            );
+            if (t < 1) gliding.current = requestAnimationFrame(step);
+        };
+        step();
+    }, [fractalRef, patch]);
+
+    const start = useCallback(() => {
+        settleVariables();
+        rate.set(RATE);
+        cameraRef.current?.dive(RATE);
+        setDiving(true);
+    }, [cameraRef, rate, settleVariables]);
+
+    const stop = useCallback(() => {
+        cancelAnimationFrame(gliding.current);
+        cameraRef.current?.stop();
+        setDiving(false);
+    }, [cameraRef]);
+
+    useEffect(() => {
+        if (!diving) return undefined;
+        const unsubscribe = rate.subscribe(() => cameraRef.current?.dive(rate.get()));
+        // While diving, scrolling sets the pace instead of zooming.
+        const wheel = (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            rate.set(clamp(rate.get() * 2 ** (-e.deltaY / 500), ...RATES));
+        };
+        window.addEventListener('wheel', wheel, { passive: false, capture: true });
+        return () => {
+            unsubscribe();
+            window.removeEventListener('wheel', wheel, { capture: true });
+        };
+    }, [diving, rate, cameraRef]);
+
+    return { diving, rate, start, stop };
+}

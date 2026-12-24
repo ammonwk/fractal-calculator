@@ -9,7 +9,11 @@ import { GLSL_MATH, deltaCode, directCode } from './codegen.js';
 import { FIRST_LEVEL } from './orbit.js';
 import { TILE } from './view.js';
 
-export const RUN = 0, ESCAPED = 1, INSIDE = 2, CAPPED = 3, STUCK = 4;
+export const RUN = 0;
+export const ESCAPED = 1;
+export const INSIDE = 2;
+export const CAPPED = 3;
+export const STUCK = 4;
 
 const HEAD = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2D; precision highp sampler2DArray; precision highp usampler2D; precision highp usampler2DArray;
@@ -41,12 +45,16 @@ float overshoot(vec2 z, float before) {
 }
 `;
 
-const IO = (live) => `
+const IO = (live) =>
+    `
 uniform int u_pass;       // how many times this block has been drawn; 0 starts it
-` + (live ? `
+` +
+    (live
+        ? `
 layout(location = 0) out uvec2 o_raw;
 void finish(uint status, int n, float part) { o_raw = uvec2(uint(n) | (status << 28), floatBitsToUint(part)); }
-` : `
+`
+        : `
 uniform usampler2D u_s0, u_s1, u_s2;
 layout(location = 0) out uvec4 o_s0;
 layout(location = 1) out uvec4 o_s1;
@@ -89,7 +97,8 @@ uniform float u_R2;
 `;
 
 export function directShader(program, live) {
-    const d = directCode(program), j = program.julia;
+    const d = directCode(program);
+    const j = program.julia;
     return `${HEAD}${STATUS}${GLSL_MATH}${SMOOTH}${IO(live)}${COMMON}
 ${program.consts.length ? `uniform vec2 u_k[${program.consts.length}];` : ''}
 void main() {
@@ -99,14 +108,18 @@ void main() {
   int n = 0;
   uint status = RUN;
   float before = 0.0;
-  ${live ? '' : `uvec4 b = texelFetch(u_s1, px, 0);
+  ${
+      live
+          ? ''
+          : `uvec4 b = texelFetch(u_s1, px, 0);
   if (u_init || b.w >> 3 != uint(u_stamp)) { if (known(px - u_slot)) return; }
   else {
     uvec4 a = texelFetch(u_s0, px, 0);
     status = b.w & 7u;
     SETTLED(status, px)
     z = uintBitsToFloat(a.xy); zs = uintBitsToFloat(a.zw); n = int(b.z);
-  }`}
+  }`
+  }
   ${d.hoisted}
   vec2 last = z;
   int goal = n + u_steps;
@@ -128,17 +141,25 @@ void main() {
   }
   if (status == RUN && n >= u_maxIter) status = CAPPED;
   float part = status == ESCAPED ? 1.0 - overshoot(z, lnmag(last)) : 0.0;
-  ${live ? 'finish(status, status == ESCAPED ? n - 1 : n, part);' : `
+  ${
+      live
+          ? 'finish(status, status == ESCAPED ? n - 1 : n, part);'
+          : `
   if (status == ESCAPED) { z.x = part; n--; }
-  o_s0 = uvec4(floatBitsToUint(z), floatBitsToUint(zs)); o_s1 = uvec4(0, 0, n, STAMPED(status)); o_s2 = uvec2(0, u_pass);`}
+  o_s0 = uvec4(floatBitsToUint(z), floatBitsToUint(zs)); o_s1 = uvec4(0, 0, n, STAMPED(status)); o_s2 = uvec2(0, u_pass);`
+  }
 }`;
 }
 
 export function deltaShader(program, live) {
-    const d = deltaCode(program), direct = directCode(program), j = program.julia, trees = d.trees.length;
+    const d = deltaCode(program);
+    const direct = directCode(program);
+    const j = program.julia;
+    const trees = d.trees.length;
     const cIndex = program.nodes.findIndex((n) => n.op === 'c');
-    const hoistedNames = [...direct.hoisted.matchAll(/^\s*vec2 (t\d+)/gm)].map((h) => h[1]), hoisted = direct.hoisted.replace(/vec2 (t\d+ =)/g, '$1');
-    const general = !program.simple;       // z^n + c needs no fallback: its difference rule is exact at any size
+    const hoistedNames = [...direct.hoisted.matchAll(/^\s*vec2 (t\d+)/gm)].map((h) => h[1]);
+    const hoisted = direct.hoisted.replace(/vec2 (t\d+ =)/g, '$1');
+    const general = !program.simple; // z^n + c needs no fallback: its difference rule is exact at any size
     return `${HEAD}${STATUS}${GLSL_MATH}${d.math}${SMOOTH}${IO(live)}${COMMON}
 uniform sampler2D u_orbit, u_ab, u_rare;
 uniform sampler2D u_coef, u_square, u_meta;     // jumps: (A, B), D, and (exponents of A and B, radius, exponent of D)
@@ -182,7 +203,10 @@ void main() {
   uint status = RUN;
   w = ${j ? 'pos; m = u_fromZ.x' : 'vec2(0.0)'};
   E = u_scale;
-  ${live ? '' : `uvec4 b = texelFetch(u_s1, px, 0);
+  ${
+      live
+          ? ''
+          : `uvec4 b = texelFetch(u_s1, px, 0);
   if (u_init || b.w >> 3 != uint(u_stamp)) { if (known(px - u_slot)) return; }
   else {
     uvec4 a = texelFetch(u_s0, px, 0);
@@ -191,7 +215,8 @@ void main() {
     uvec2 q = texelFetch(u_s2, px, 0).xy;
     w = uintBitsToFloat(a.xy); ws = uintBitsToFloat(a.zw);
     E = int(b.x); m = int(b.y); n = int(b.z); Es = int(q.x); turns = int(q.y);
-  }`}
+  }`
+  }
   float s0 = p2(u_scale);
   g_cut = false;
   ${d.prepare}
@@ -227,7 +252,9 @@ void main() {
       vec2 d = s * w;
       z = o.xy + d;
       zz = dot(z, z); dd = dot(d, d);
-    } else ${d.hasRest ? `if (o.z >= 1.0) {
+    } else ${
+        d.hasRest
+            ? `if (o.z >= 1.0) {
       // near a critical point the derivative is far smaller than a float next to 1 can show
       ${program.hasCut ? 'g_cut = split;' : ''}
       int r = 3 * int(o.z) - 3;
@@ -244,14 +271,18 @@ void main() {
       z = o.xy + d;
       zz = dot(z, z); dd = dot(d, d);
       ${program.hasCut ? `if (g_cut) { z = straight(last, c); w = z - o.xy; E = 0; rescale(); zz = dot(z, z); dd = dot(w, w); }` : ''}
-    } else ` : ''}{
+    } else `
+            : ''
+    }{
       // a burst of bare steps, until something needs attention
       int n0 = n - m, stop = min(m + ${BURST}, u_maxIter - n0);
       ${d.exact ? 'vec2 slope = pos * p2(u_scale - E);' : ''}
       do {
         ${program.hasCut ? 'g_cut = split;' : ''}
         last = z;
-        ${general ? `if (dd > 0.05) {
+        ${
+            general
+                ? `if (dd > 0.05) {
           // far from the reference there's nothing to cancel, so just evaluate the formula
           z = straight(z, c);
           m++;
@@ -261,9 +292,15 @@ void main() {
           zz = dot(z, z); dd = dot(w, w);
           ${program.hasCut ? 'g_cut = false;' : ''}
           continue;
-        }` : ''}
-        ${d.exact ? `vec4 A = at(u_ab, m);
-        w = cmul(A.xy, w)${j || cIndex < 0 ? '' : ' + cmul(A.zw, slope)'} + s * restDelta(o.xy, w);` : 'w = stepDelta(o.xy, w);'}
+        }`
+                : ''
+        }
+        ${
+            d.exact
+                ? `vec4 A = at(u_ab, m);
+        w = cmul(A.xy, w)${j || cIndex < 0 ? '' : ' + cmul(A.zw, slope)'} + s * restDelta(o.xy, w);`
+                : 'w = stepDelta(o.xy, w);'
+        }
         m++;
         o = at(u_orbit, m);
         vec2 d = s * w;
@@ -311,9 +348,13 @@ void main() {
   }
   if (status == RUN && n >= u_maxIter) status = CAPPED;
   float part = status == ESCAPED ? 1.0 - overshoot(z, lnmag(last)) : 0.0;
-  ${live ? 'finish(status, status == ESCAPED ? n - 1 : n, part);' : `
+  ${
+      live
+          ? 'finish(status, status == ESCAPED ? n - 1 : n, part);'
+          : `
   if (status == ESCAPED) { w.x = part; n--; }
-  o_s0 = uvec4(floatBitsToUint(w), floatBitsToUint(ws)); o_s1 = uvec4(E, m, n, STAMPED(status)); o_s2 = uvec2(Es, status == RUN ? turns : u_pass);`}
+  o_s0 = uvec4(floatBitsToUint(w), floatBitsToUint(ws)); o_s1 = uvec4(E, m, n, STAMPED(status)); o_s2 = uvec2(Es, status == RUN ? turns : u_pass);`
+  }
 }`;
 }
 
@@ -326,11 +367,14 @@ ${live ? '' : 'uniform int u_stamp;'}
 ${live ? 'uniform usampler2D u_raw;' : 'uniform usampler2D u_s0, u_s1;'}
 layout(location = 0) out uvec2 o_value;
 uint status(ivec2 p, out int n, out float part) {
-  ${live ? `uvec2 r = texelFetch(u_raw, p, 0).xy;
+  ${
+      live
+          ? `uvec2 r = texelFetch(u_raw, p, 0).xy;
   n = int(r.x & 0x0fffffffu); part = uintBitsToFloat(r.y); return r.x >> 28;`
-        : `uvec4 b = texelFetch(u_s1, p, 0);
+          : `uvec4 b = texelFetch(u_s1, p, 0);
   n = int(b.z); part = uintBitsToFloat(texelFetch(u_s0, p, 0).x);
-  return b.w >> 3 == uint(u_stamp) ? b.w & 7u : RUN;`}
+  return b.w >> 3 == uint(u_stamp) ? b.w & 7u : RUN;`
+  }
 }
 int n0; float f0;
 vec2 toward(ivec2 p) {          // (difference, whether usable)

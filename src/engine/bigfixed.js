@@ -17,14 +17,18 @@ export function fromNumber(x, P, e2 = 0) {
     let e = Math.floor(Math.log2(Math.abs(x))) - 52;
     if (e < -1022) e = -1022;
     let m = x / 2 ** e;
-    while (!Number.isInteger(m)) { m *= 2; e--; }
+    while (!Number.isInteger(m)) {
+        m *= 2;
+        e--;
+    }
     return shift(BigInt(m), P + e + e2);
 }
 
 /** {m, e} with value = m * 2^e and |m| in [0.5, 1); zero is {m: 0, e: -Infinity}. */
 export function toFloatExp(v, P) {
     if (v === 0n) return { m: 0, e: -Infinity };
-    const bits = bitLength(v), drop = bits - 60;
+    const bits = bitLength(v);
+    const drop = bits - 60;
     return { m: Number(drop > 0 ? v >> BigInt(drop) : v) / 2 ** (drop > 0 ? 60 : bits), e: bits - P };
 }
 
@@ -37,15 +41,20 @@ export function toNumber(v, P) {
 }
 
 export function fromDecimal(text, P) {
-    const m = String(text).trim().match(/^([+-]?)(\d*)\.?(\d*)(?:[eE]([+-]?\d+))?$/);
+    const m = String(text)
+        .trim()
+        .match(/^([+-]?)(\d*)\.?(\d*)(?:[eE]([+-]?\d+))?$/);
     if (!m || (!m[2] && !m[3])) throw new Error(`Bad number: ${text}`);
-    const digits = BigInt(m[2] + m[3] || '0'), p10 = Number(m[4] || 0) - m[3].length;
+    const digits = BigInt(m[2] + m[3] || '0');
+    const p10 = Number(m[4] || 0) - m[3].length;
     const v = p10 >= 0 ? (digits * 10n ** BigInt(p10)) << BigInt(P) : (digits << BigInt(P)) / 10n ** BigInt(-p10);
     return m[1] === '-' ? -v : v;
 }
 
 export function toDecimal(v, P, digits) {
-    const neg = v < 0n, a = abs(v), scale = 10n ** BigInt(digits);
+    const neg = v < 0n;
+    const a = abs(v);
+    const scale = 10n ** BigInt(digits);
     const r = (a * scale + (1n << BigInt(P - 1))) >> BigInt(P);
     const s = r.toString().padStart(digits + 1, '0');
     const out = `${s.slice(0, s.length - digits)}.${s.slice(s.length - digits)}`.replace(/\.?0+$/, '');
@@ -79,14 +88,23 @@ export class BigContext {
         this.p = BigInt(P);
         this.one = 1n << this.p;
         this.halvings = Math.max(4, Math.round(Math.sqrt(P) / 2));
-        this.W = P + 48 + 2 * this.halvings;     // working precision of the series
+        this.W = P + 48 + 2 * this.halvings; // working precision of the series
         this.w = BigInt(this.W);
     }
 
-    num(x) { return fromNumber(x, this.P); }
-    complex(a) { return [this.num(a[0]), this.num(a[1])]; }
-    mulr(a, b) { return (a * b) >> this.p; }
-    divr(a, b) { if (b === 0n) throw new Escaped(); return (a << this.p) / b; }
+    num(x) {
+        return fromNumber(x, this.P);
+    }
+    complex(a) {
+        return [this.num(a[0]), this.num(a[1])];
+    }
+    mulr(a, b) {
+        return (a * b) >> this.p;
+    }
+    divr(a, b) {
+        if (b === 0n) throw new Escaped();
+        return (a << this.p) / b;
+    }
 
     mul(a, b) {
         const { p } = this;
@@ -105,51 +123,96 @@ export class BigContext {
 
     constants() {
         if (this.k) return this.k;
-        const w = this.w + 64n, one = 1n << w;
-        const atanInv = (n) => { let t = one / n, s = 0n, k = 1n, sign = 1n; const n2 = n * n; while (t) { s += (sign * t) / k; t /= n2; k += 2n; sign = -sign; } return s; };
-        let t = one / 3n, ln2 = 0n, k = 1n;
-        while (t) { ln2 += t / k; t /= 9n; k += 2n; }
+        const w = this.w + 64n;
+        const one = 1n << w;
+        const atanInv = (n) => {
+            let t = one / n;
+            let s = 0n;
+            let k = 1n;
+            let sign = 1n;
+            const n2 = n * n;
+            while (t) {
+                s += (sign * t) / k;
+                t /= n2;
+                k += 2n;
+                sign = -sign;
+            }
+            return s;
+        };
+        let t = one / 3n;
+        let ln2 = 0n;
+        let k = 1n;
+        while (t) {
+            ln2 += t / k;
+            t /= 9n;
+            k += 2n;
+        }
         this.k = { ln2: (2n * ln2) >> 64n, halfPi: (8n * atanInv(5n) - 2n * atanInv(239n)) >> 64n };
         return this.k;
     }
 
     expr(x) {
         if (x > this.one * 4000n) throw new Escaped();
-        const { w, W, P } = this, { ln2 } = this.constants();
+        const { w, W, P } = this;
+        const { ln2 } = this.constants();
         const xw = x << BigInt(W - P);
         const k = (xw + (ln2 >> 1n)) / ln2 - (xw + (ln2 >> 1n) < 0n ? 1n : 0n);
         const h = BigInt(this.halvings);
         const r = (xw - k * ln2) >> h;
         // expm1 by series, then square back up without losing the small part
-        let s = r, t = r, n = 2n;
-        while (t !== 0n && t !== -1n) { t = ((t * r) >> w) / n; s += t; n++; }
+        let s = r;
+        let t = r;
+        let n = 2n;
+        while (t !== 0n && t !== -1n) {
+            t = ((t * r) >> w) / n;
+            s += t;
+            n++;
+        }
         for (let i = 0; i < this.halvings; i++) s = (s << 1n) + ((s * s) >> w);
         return shift(s + (1n << w), P - W + Number(k));
     }
 
     sincos(x) {
-        const { w, W, P } = this, { halfPi } = this.constants();
+        const { w, W, P } = this;
+        const { halfPi } = this.constants();
         const xw = x << BigInt(W - P);
         let q = (2n * xw + halfPi) / (2n * halfPi);
         if (2n * xw + halfPi < 0n) q -= 1n;
         const r = (xw - q * halfPi) >> BigInt(this.halvings);
         const r2 = (r * r) >> w;
-        let s = r, t = r, k = 2n;
-        while (t !== 0n && t !== -1n) { t = -((t * r2) >> w) / (k * (k + 1n)); s += t; k += 2n; }
-        let c = 0n; t = 1n << w; k = 1n;
-        do { t = -((t * r2) >> w) / (k * (k + 1n)); c += t; k += 2n; } while (t !== 0n && t !== -1n);
+        let s = r;
+        let t = r;
+        let k = 2n;
+        while (t !== 0n && t !== -1n) {
+            t = -((t * r2) >> w) / (k * (k + 1n));
+            s += t;
+            k += 2n;
+        }
+        let c = 0n;
+        t = 1n << w;
+        k = 1n;
+        do {
+            t = -((t * r2) >> w) / (k * (k + 1n));
+            c += t;
+            k += 2n;
+        } while (t !== 0n && t !== -1n);
         // c holds cos - 1
         for (let i = 0; i < this.halvings; i++) {
             s = (s << 1n) + ((s * c) >> (w - 1n));
             c = ((c * c) >> (w - 1n)) + (c << 2n);
         }
-        const back = BigInt(W - P), cos = (c + (1n << w)) >> back;
+        const back = BigInt(W - P);
+        const cos = (c + (1n << w)) >> back;
         const sin = s >> back;
         switch (Number(((q % 4n) + 4n) % 4n)) {
-            case 0: return [sin, cos];
-            case 1: return [cos, -sin];
-            case 2: return [-sin, -cos];
-            default: return [-cos, sin];
+            case 0:
+                return [sin, cos];
+            case 1:
+                return [cos, -sin];
+            case 2:
+                return [-sin, -cos];
+            default:
+                return [-cos, sin];
         }
     }
 
@@ -167,7 +230,9 @@ export class BigContext {
     atan2(y, x) {
         const r = isqrt(x * x + y * y);
         if (r === 0n) return 0n;
-        const fx = toFloatExp(x, this.P), fy = toFloatExp(y, this.P), e = Math.max(fx.e, fy.e);
+        const fx = toFloatExp(x, this.P);
+        const fy = toFloatExp(y, this.P);
+        const e = Math.max(fx.e, fy.e);
         let t = this.num(Math.atan2(fy.m * 2 ** (fy.e - e) || 0, fx.m * 2 ** (fx.e - e) || 0));
         for (let bits = 48; bits < this.P + 8; bits *= 3) {
             const [s, c] = this.sincos(t);
@@ -189,7 +254,8 @@ export class BigContext {
         return [this.logr(m2) >> 1n, this.atan2(a[1], a[0])];
     }
     coshsinh(y) {
-        const e = this.expr(abs(y)), i = (this.one * this.one) / e;
+        const e = this.expr(abs(y));
+        const i = (this.one * this.one) / e;
         const sh = (e - i) >> 1n;
         return [(e + i) >> 1n, y < 0n ? -sh : sh];
     }
@@ -205,7 +271,9 @@ export class BigContext {
         const [ch, sh] = this.coshsinh(a[1]);
         return [this.mulr(c, ch), -this.mulr(s, sh)];
     }
-    absv(a) { return isqrt(a[0] * a[0] + a[1] * a[1]); }
+    absv(a) {
+        return isqrt(a[0] * a[0] + a[1] * a[1]);
+    }
     sqrt(a) {
         const r = this.absv(a);
         if (r === 0n) return [0n, 0n];
@@ -215,7 +283,10 @@ export class BigContext {
         return [re, a[1] < 0n ? -im : im];
     }
     pow(a, q) {
-        if (a[0] === 0n && a[1] === 0n) { if (q[0] > 0n) return [0n, 0n]; throw new Escaped(); }
+        if (a[0] === 0n && a[1] === 0n) {
+            if (q[0] > 0n) return [0n, 0n];
+            throw new Escaped();
+        }
         return this.exp(this.mul(q, this.log(a)));
     }
 }
@@ -228,9 +299,16 @@ const OPS = {
     div: (k, a, b) => k.div(a, b),
     part: (k, a, b) => [k.divr(a[0], b[0]), k.divr(a[1], b[1])],
     sqr: (k, a) => k.sqr(a),
-    exp: (k, a) => k.exp(a), log: (k, a) => k.log(a), sin: (k, a) => k.sin(a), cos: (k, a) => k.cos(a),
-    sqrt: (k, a) => k.sqrt(a), pow: (k, a, b) => k.pow(a, b),
-    abs: (k, a) => [k.absv(a), 0n], conj: (_, a) => [a[0], -a[1]], re: (_, a) => [a[0], 0n], im: (_, a) => [a[1], 0n],
+    exp: (k, a) => k.exp(a),
+    log: (k, a) => k.log(a),
+    sin: (k, a) => k.sin(a),
+    cos: (k, a) => k.cos(a),
+    sqrt: (k, a) => k.sqrt(a),
+    pow: (k, a, b) => k.pow(a, b),
+    abs: (k, a) => [k.absv(a), 0n],
+    conj: (_, a) => [a[0], -a[1]],
+    re: (_, a) => [a[0], 0n],
+    im: (_, a) => [a[1], 0n],
 };
 
 /** Returns step(z) = f(z, c) at full precision, with the parts that only depend on c computed once. */
@@ -255,31 +333,76 @@ export function bigEvaluator(program, ctx, c) {
 
 /** First derivatives (df/dz, df/dc) at full precision, for points where doubles would cancel. */
 export function bigDerivative(program, ctx, z, c) {
-    const { nodes, consts, root } = program, zero = [0n, 0n], one = [ctx.one, 0n];
-    const v = [], dz = [], dc = [], add = OPS.add, sub = OPS.sub;
+    const { nodes, consts, root } = program;
+    const zero = [0n, 0n];
+    const one = [ctx.one, 0n];
+    const v = [];
+    const dz = [];
+    const dc = [];
+    const add = OPS.add;
+    const sub = OPS.sub;
     const mul = (a, b) => ((a[0] === 0n && a[1] === 0n) || (b[0] === 0n && b[1] === 0n) ? zero : ctx.mul(a, b));
     nodes.forEach((n, i) => {
-        const a = v[n.a], b = v[n.b];
-        if (n.op === 'z') { v[i] = z; dz[i] = one; dc[i] = zero; return; }
-        if (n.op === 'c') { v[i] = c; dz[i] = zero; dc[i] = one; return; }
-        if (n.op === 'const') { v[i] = ctx.complex(consts[n.k].value); dz[i] = dc[i] = zero; return; }
+        const a = v[n.a];
+        const b = v[n.b];
+        if (n.op === 'z') {
+            v[i] = z;
+            dz[i] = one;
+            dc[i] = zero;
+            return;
+        }
+        if (n.op === 'c') {
+            v[i] = c;
+            dz[i] = zero;
+            dc[i] = one;
+            return;
+        }
+        if (n.op === 'const') {
+            v[i] = ctx.complex(consts[n.k].value);
+            dz[i] = dc[i] = zero;
+            return;
+        }
         v[i] = OPS[n.op](ctx, a, b);
-        const both = (f) => { dz[i] = f(dz[n.a], dz[n.b]); dc[i] = f(dc[n.a], dc[n.b]); };
+        const both = (f) => {
+            dz[i] = f(dz[n.a], dz[n.b]);
+            dc[i] = f(dc[n.a], dc[n.b]);
+        };
         switch (n.op) {
-            case 'add': both((x, y) => add(0, x, y)); break;
-            case 'sub': both((x, y) => sub(0, x, y)); break;
-            case 'neg': both((x) => [-x[0], -x[1]]); break;
-            case 'mul': both((x, y) => add(0, mul(x, b), mul(a, y))); break;
-            case 'div': both((x, y) => ctx.div(sub(0, x, mul(v[i], y)), b)); break;
+            case 'add':
+                both((x, y) => add(0, x, y));
+                break;
+            case 'sub':
+                both((x, y) => sub(0, x, y));
+                break;
+            case 'neg':
+                both((x) => [-x[0], -x[1]]);
+                break;
+            case 'mul':
+                both((x, y) => add(0, mul(x, b), mul(a, y)));
+                break;
+            case 'div':
+                both((x, y) => ctx.div(sub(0, x, mul(v[i], y)), b));
+                break;
             default: {
                 let g;
-                if (n.op === 'sqr') g = [a[0] << 1n, a[1] << 1n];
-                else if (n.op === 'exp') g = v[i];
-                else if (n.op === 'log') g = ctx.div(one, a);
-                else if (n.op === 'sin') g = ctx.cos(a);
-                else if (n.op === 'cos') { const s = ctx.sin(a); g = [-s[0], -s[1]]; } else if (n.op === 'sqrt') g = ctx.div(one, [v[i][0] << 1n, v[i][1] << 1n]);
-                else if (n.op === 'pow') g = mul(b, ctx.div(v[i], a));
-                else throw new Error(`no derivative for ${n.op}`);
+                if (n.op === 'sqr') {
+                    g = [a[0] << 1n, a[1] << 1n];
+                } else if (n.op === 'exp') {
+                    g = v[i];
+                } else if (n.op === 'log') {
+                    g = ctx.div(one, a);
+                } else if (n.op === 'sin') {
+                    g = ctx.cos(a);
+                } else if (n.op === 'cos') {
+                    const s = ctx.sin(a);
+                    g = [-s[0], -s[1]];
+                } else if (n.op === 'sqrt') {
+                    g = ctx.div(one, [v[i][0] << 1n, v[i][1] << 1n]);
+                } else if (n.op === 'pow') {
+                    g = mul(b, ctx.div(v[i], a));
+                } else {
+                    throw new Error(`no derivative for ${n.op}`);
+                }
                 both((x) => mul(g, x));
             }
         }
