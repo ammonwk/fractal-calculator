@@ -3,6 +3,9 @@
 // double-precision derivative pass. Anything that doesn't depend on z or c is folded into a
 // constant slot, so moving a variable slider changes a uniform instead of recompiling a shader.
 
+// What an operation costs a GPU, roughly, in additions of complex numbers.
+const COST = { sqr: 2, mul: 3, part: 3, abs: 4, div: 7, sqrt: 10, exp: 16, log: 20, sin: 26, cos: 26, pow: 36 }, LOOP = 5;
+
 const NONANALYTIC = new Set(['abs', 'conj', 're', 'im', 'part']);
 
 // ---- double-precision complex helpers ([re, im] pairs) ----
@@ -218,6 +221,8 @@ function analyze(p) {
     const { nodes } = p;
     p.analytic = !nodes.some((n) => NONANALYTIC.has(n.op));
     p.hasCut = nodes.some((n) => n.cut);
+    // one step of the formula, compared to one of z^2 + c; what doesn't involve z is computed only once
+    p.weight = nodes.reduce((sum, n) => sum + (n.dep & 1 && n.op !== 'z' ? COST[n.op] ?? 1 : 0), LOOP) / (LOOP + 3);
 
     // growth: |f(z)| ~ |z|^degree for large z; null when it isn't a power law
     const deg = nodes.map(() => null);

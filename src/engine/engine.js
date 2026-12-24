@@ -17,15 +17,18 @@ const OVERHEAD = 12;                     // what a pass over a block costs besid
 const DIRECT_LIMIT = 17;                 // finest level (samples 2^-17 apart) that plain floats can draw
 
 // How fast this GPU turned out to be last time, so the first frames are sized right.
-const MEMORY = 'juliascope.speed';
+const MEMORY = 'juliascope.speed.2';
+const LIVE_PIXELS = [1.4e6, 4e6];        // most pixels drawn per frame while a formula is changing: phones, others
+const AT_REST = 26;                      // ms of work per frame while nothing on screen is moving
 const remembered = () => { try { return JSON.parse(localStorage.getItem(MEMORY)) || {}; } catch { return {}; } };
 
 export class Engine {
-    constructor(canvas, { onView = () => {}, onError = () => {}, size = null } = {}) {
+    constructor(canvas, { onView = () => {}, onError = () => {}, onGone = () => {}, size = null } = {}) {
         this.canvas = canvas;
         this.size = size;                // fixed pixel size, for canvases that aren't on the page
         this.onView = onView;
         this.onError = onError;
+        this.onGone = onGone;            // called if the browser takes the GPU away and doesn't give it back
         this.view = new View();
         this.motion = null;              // set by the gesture controller; moves the view each frame
         this.onFinished = null;          // called at the end of a frame that left nothing to improve
@@ -44,18 +47,43 @@ export class Engine {
         this.interval = 16.7;            // the display's frame time, as measured from
         this.recent = [];                // the latest frame times
         this.share = 1;
-        this.rates = { direct: 400, delta: 150, live: 300, ...remembered() };   // units of work per ms, measured as we go
+        // units of work per ms, measured as we go; a unit is one step of z^2 + c for each sample of a block
+        this.rates = { direct: 400, delta: 150, live: 300, ...remembered() };
+        this.trusted = new Map();        // how far each formula's cost has turned out as expected, up to 1
         this.shaded = null;
         this.disposed = false;
         this.tick = this.tick.bind(this);
 
-        canvas.addEventListener('webglcontextlost', this.onLost = (e) => { e.preventDefault(); this.lost = true; });
-        canvas.addEventListener('webglcontextrestored', this.onRestored = () => { this.lost = false; this.setup(); this.wake(); });
+        canvas.addEventListener('webglcontextlost', this.onLost = (e) => this.lose(e));
+        canvas.addEventListener('webglcontextrestored', this.onRestored = () => { this.lost = false; clearTimeout(this.waiting); this.setup(); this.wake(); });
         this.setup();
         this.observer = new ResizeObserver(() => this.resize());
         this.observer.observe(canvas);
         this.resize();
     }
+
+    /** The browser has cut us off, most likely for asking too much: ask for a lot less from now on. */
+    lose(e) {
+        e.preventDefault();
+        this.lost = true;
+        for (const kind in this.rates) this.rates[kind] = Math.max(5, this.rates[kind] / 6);
+        this.trusted.clear();
+        this.remember();
+        this.waiting = setTimeout(() => { if (this.lost && !this.disposed) this.onGone(); }, 1500);
+    }
+
+    remember() { try { localStorage.setItem(MEMORY, JSON.stringify(this.rates)); } catch { /* private browsing */ } }
+
+    /** Steps per ms and block that this scene's formula can be expected to manage. */
+    pace(kind, scene) { return this.rates[kind] / scene.program.weight; }
+
+    /**
+     * How much of a full frame's work to risk. The weight of a formula is only a guess, so a new one
+     * starts small and doubles each time the GPU keeps up.
+     */
+    trust(scene) { return this.trusted.get(scene.program.shape) ?? 0.2; }
+
+    proved(scene) { const t = this.trust(scene); if (t < 1) this.trusted.set(scene.program.shape, Math.min(1, 2 * t)); }
 
     // ---- GPU resources ----
 
@@ -64,6 +92,8 @@ export class Engine {
         gl.getExtension('EXT_color_buffer_float');
         this.timer = gl.getExtension('EXT_disjoint_timer_query_webgl2');
         this.untimed = {};               // work handed out this frame, where there is no timer
+        this.fences = [];                // and earlier frames' work that the GPU hasn't finished yet
+        this.lastDone = 0;
         this.programs.clear();
         this.vao = gl.createVertexArray();
         this.instances = gl.createBuffer();
@@ -72,7 +102,7 @@ export class Engine {
         gl.bindBuffer(gl.ARRAY_BUFFER, this.instances);
         [[0, 4, 0], [1, 4, 16], [2, 2, 32]].forEach(([i, n, off]) => { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, n, gl.FLOAT, false, 40, off); gl.vertexAttribDivisor(i, 1); });
 
-        const small = Math.min(screen.width, screen.height) < 600;
+        const small = this.small = Math.min(screen.width, screen.height) < 600;
         // working area: tiles being iterated right now
         this.columns = small ? 5 : 8;
         const edge = this.columns * BLOCK;
@@ -124,8 +154,7 @@ export class Engine {
         this.canvas.width = w; this.canvas.height = h;
         this.view.width = w; this.view.height = h;
         this.ratio = ratio;
-        this.live?.dispose();
-        this.live = null;
+        this.dropLive();
         this.wake();
     }
 
@@ -217,13 +246,12 @@ export class Engine {
         try { busy = this.frame(now, dt); } catch (error) { console.error(error); this.onError(error); return; }
         if (busy) this.raf = requestAnimationFrame(this.tick);
         else if (this.scene) {
-            try { localStorage.setItem(MEMORY, JSON.stringify(this.rates)); } catch { /* private browsing */ }
+            this.remember();
         }
     }
 
     frame(now, dt) {
         this.frameId++;
-        if (!this.timer) this.guessRates(dt);
         const moving = this.moving = this.motion ? this.motion(dt) : false;
         if (moving) this.onView();
         this.collect(now);
@@ -244,7 +272,8 @@ export class Engine {
         if (scene.live) working = this.drawLive(now, scene);
         else working = this.fillTiles(now, scene, L, moving);
         const still = this.compose(now, scene, L);
-        const busy = moving || working || !still || !!this.next || !!this.settleAt || this.statsReads.length > 0 || this.queries.length > 0;
+        this.fence(now, scene);
+        const busy = moving || working || !still || !!this.next || !!this.settleAt || this.statsReads.length > 0 || this.queries.length > 0 || this.fences.length > 0;
         if (!busy) this.onFinished?.();
         return busy || this.animated;
     }
@@ -420,7 +449,7 @@ export class Engine {
             const b = room > 0 ? this.blocks.find((q) => !q.tile) : null;
             if (!b) { rest.push(t); continue; }
             room -= OVERHEAD + this.expect(t, 0, t.goal);
-            Object.assign(b, { tile: t, passes: 0, steps: 0, published: 0, cap: t.goal, since: now, kind, ref: direct ? null : this.references.retain(ref) });
+            Object.assign(b, { tile: t, stamp: this.stamp = ((this.stamp || 0) + 1) & 0xffffff, passes: 0, steps: 0, published: 0, cap: t.goal, since: now, kind, ref: direct ? null : this.references.retain(ref) });
             t.block = b;
             this.place(b, scene);
         }
@@ -476,19 +505,19 @@ export class Engine {
 
     // Spend this frame's share of GPU time on tiles, recycling blocks as they finish.
     work(now, scene, moving) {
-        if (this.queries.length >= 3) return true;           // the GPU is behind; let it catch up
+        if (this.queries.length >= 3 || this.fences.length >= 2) return true;           // the GPU is behind; let it catch up
         // nothing to keep smooth while the picture holds still, so work in bigger slices
-        const budget = moving ? this.interval * 0.5 * this.share : 26;
+        const budget = Math.min(moving ? this.interval * 0.5 * this.share : AT_REST, AT_REST * this.trust(scene));
         let spent = 0, blocked = false;
         for (let round = 0; round < 12 && spent < budget * 0.9; round++) {
-            const deep = !this.isDirect(this.L, scene), rate = this.rates[deep ? 'delta' : 'direct'];
+            const deep = !this.isDirect(this.L, scene), rate = this.pace(deep ? 'delta' : 'direct', scene);
             blocked = this.fillBlocks(now, scene, (budget - spent) * rate - this.underway());
             let any = false;
             for (const kind of ['direct', 'delta']) {
                 const group = this.blocks.filter((b) => b.tile && b.kind === kind);
                 if (!group.length) continue;
                 any = true;
-                spent += this.iterate(now, scene, kind, group, (budget - spent) * this.rates[kind]) / this.rates[kind];
+                spent += this.iterate(now, scene, kind, group, (budget - spent) * this.pace(kind, scene)) / this.pace(kind, scene);
             }
             if (!any) break;
             for (const b of this.blocks) if (b.tile && b.steps >= b.cap) this.complete(b, now);
@@ -535,7 +564,7 @@ export class Engine {
         if (cost > units) { steps = Math.max(16, Math.floor((steps * units) / cost)); cost = estimate(steps); }
         gl.bindVertexArray(this.vao);
         gl.disable(gl.BLEND);
-        const time = this.beginTimer(kind, cost), pass = ++this.passId;
+        const time = this.beginTimer(kind, cost, scene), pass = ++this.passId;
         const query = this.askedFrame !== this.frameId;      // one completion query per block and frame is plenty
         for (const side of [0, 1]) {
             const src = this.state[side].t;
@@ -549,7 +578,7 @@ export class Engine {
                 }
                 b.ran = pass;
                 const s = b.tile.slot >= 0 ? this.slotAt(b.tile.slot) : null;
-                p.set({ ...b.uniforms, u_steps: steps, u_maxIter: b.cap, u_pass: b.passes, u_knownAt: s ? [s.x, s.y, s.layer] : [0, 0, -1], u_slot: [b.x, b.y], u_rect: [(b.x / this.edge) * 2 - 1, (b.y / this.edge) * 2 - 1, (BLOCK / this.edge) * 2, (BLOCK / this.edge) * 2] });
+                p.set({ ...b.uniforms, u_steps: steps, u_maxIter: b.cap, u_pass: b.passes, u_stamp: b.stamp, u_knownAt: s ? [s.x, s.y, s.layer] : [0, 0, -1], u_slot: [b.x, b.y], u_rect: [(b.x / this.edge) * 2 - 1, (b.y / this.edge) * 2 - 1, (BLOCK / this.edge) * 2, (BLOCK / this.edge) * 2] });
                 const ask = query && !b.query && b.passes > 0 && b.steps + steps < b.cap;
                 if (ask) { b.query = gl.createQuery(); gl.beginQuery(gl.ANY_SAMPLES_PASSED, b.query); }
                 gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
@@ -571,28 +600,51 @@ export class Engine {
         this.releaseBlock(b);
     }
 
-    beginTimer(kind, units) {
-        const { gl, timer } = this;
+    beginTimer(kind, steps, scene) {
+        const { gl, timer } = this, units = steps * scene.program.weight;
         if (!timer) { this.untimed[kind] = (this.untimed[kind] || 0) + units; return null; }
-        const q = { query: gl.createQuery(), kind, units };
+        const q = { query: gl.createQuery(), kind, units, scene };
         gl.beginQuery(timer.TIME_ELAPSED_EXT, q.query);
         return q;
     }
     endTimer(q) { if (q) { this.gl.endQuery(this.timer.TIME_ELAPSED_EXT); this.queries.push(q); } }
 
-    // Not every browser lets us time the GPU. Without that, ask for more until frames come late: boldly
-    // while the picture holds still, carefully while it moves, where every late frame is a stutter.
-    guessRates(dt) {
-        const work = Object.entries(this.untimed), ms = work.reduce((sum, [kind, units]) => sum + units / this.rates[kind], 0);
+    // Not every browser lets us time the GPU (Safari doesn't, nor any other on an iPhone), and frames may
+    // keep coming on time while work piles up behind them. So mark where each frame's work ends.
+    fence(now, scene) {
+        const { gl, untimed } = this, kinds = Object.keys(untimed);
+        if (!kinds.length) return;
         this.untimed = {};
-        if (ms < 3) return;
-        const late = dt > Math.max(this.interval * 1.6, ms * 1.35), more = this.moving || this.scene?.live ? 1.005 : 1.15;
-        for (const [kind] of work) this.rates[kind] = Math.min(1e5, Math.max(5, this.rates[kind] * (late ? 0.8 : more)));
+        const expected = kinds.reduce((ms, kind) => ms + untimed[kind] / this.rates[kind], 0);
+        this.fences.push({ sync: gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0), sent: now, kinds, expected, scene, moving: this.moving || scene.live });
+        gl.flush();
+    }
+
+    // Ask for more while the work comes back on time, and for less in proportion to how late it is.
+    readFences(now) {
+        const { gl } = this;
+        while (this.fences.length) {
+            const f = this.fences[0];
+            if (gl.getSyncParameter(f.sync, gl.SYNC_STATUS) !== gl.SIGNALED && now - f.sent < 5000) return;
+            gl.deleteSync(f.sync);
+            this.fences.shift();
+            const took = now - Math.max(f.sent, this.lastDone);         // to the next frame, so a little too long
+            this.lastDone = now;
+            let change = 1;
+            if (took > Math.max(this.interval * 1.7, f.expected * 1.35)) change = Math.max(0.1, Math.min(0.8, f.expected / took));
+            else {
+                this.proved(f.scene);
+                // a small job that's back in a frame says nothing about how fast it went
+                if (f.expected > 0.6 * this.interval) change = 1.15; else if (f.moving && f.expected > 0.25 * this.interval) change = 1.005;
+            }
+            for (const kind of f.kinds) this.rates[kind] = Math.min(1e5, Math.max(5, this.rates[kind] * change));
+        }
     }
 
     // Pick up answers the GPU has finished since last frame.
     collect(now) {
         const { gl, timer } = this;
+        this.readFences(now);
         const disjoint = timer && gl.getParameter(timer.GPU_DISJOINT_EXT);
         while (this.queries.length && gl.getQueryParameter(this.queries[0].query, gl.QUERY_RESULT_AVAILABLE)) {
             const q = this.queries.shift(), ms = gl.getQueryParameter(q.query, gl.QUERY_RESULT) / 1e6;
@@ -600,6 +652,7 @@ export class Engine {
             if (disjoint || !(ms > 0.05)) continue;
             this.gpuMs = ms;
             const seen = q.units / ms, r = this.rates[q.kind];
+            if (seen > 0.6 * r) this.proved(q.scene);
             this.rates[q.kind] = Math.min(1e6, Math.max(2, r + (Math.min(seen, r * 2) - r) * (seen < r ? 0.6 : 0.25)));
         }
         for (const b of this.blocks) {
@@ -645,7 +698,7 @@ export class Engine {
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.valueFbo[s.layer]);
         gl.viewport(0, 0, this.sheet, this.sheet);
         const src = this.state[b.side].t, k = 2 / this.sheet;
-        this.measure.use({ u_s0: src[0], u_s1: src[1], u_from: [b.x + 1, b.y + 1], u_to: [s.x, s.y], u_size: [STORED, STORED], u_rect: [s.x * k - 1, s.y * k - 1, STORED * k, STORED * k] });
+        this.measure.use({ u_s0: src[0], u_s1: src[1], u_stamp: b.stamp, u_from: [b.x + 1, b.y + 1], u_to: [s.x, s.y], u_size: [STORED, STORED], u_rect: [s.x * k - 1, s.y * k - 1, STORED * k, STORED * k] });
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         t.stale = true;
         t.smooth = null;
@@ -721,25 +774,43 @@ export class Engine {
 
     // ---- live path: one screen-sized pass per frame ----
 
-    liveTarget() {
-        if (this.live) return this.live;
-        const { gl } = this, { width: w, height: h } = this.view;
-        const raw = texture(gl, 'rg32ui', w, h), value = texture(gl, 'rg32ui', w, h, { layers: 1 }), color = texture(gl, 'rgb10', w, h, { layers: 1, linear: true });
-        const fbos = [framebuffer(gl, [{ tex: raw }]), framebuffer(gl, [{ tex: value, layer: 0 }]), framebuffer(gl, [{ tex: color, layer: 0 }])];
-        this.live = { raw, value, color, fbos, w, h, scale: 0.75, view: null, dispose: () => { [raw, value, color].forEach((t) => gl.deleteTexture(t.tex)); fbos.forEach((f) => gl.deleteFramebuffer(f)); } };
-        return this.live;
+    // `drawing` also makes room for a picture's counts; keeping an old picture only takes its colours.
+    liveTarget(drawing = true) {
+        const { gl, view } = this;
+        if (!this.live) {
+            // phones have more pixels than eyes or memory need here
+            const fit = Math.min(1, Math.sqrt(LIVE_PIXELS[this.small ? 0 : 1] / (view.width * view.height))), w = Math.ceil(view.width * fit), h = Math.ceil(view.height * fit);
+            const color = texture(gl, 'rgb10', w, h, { layers: 1, linear: true });
+            this.live = { color, fbo: framebuffer(gl, [{ tex: color, layer: 0 }]), w, h, fit, scale: Math.min(fit, 0.75), view: null };
+        }
+        const { live } = this;
+        if (drawing && !live.raw) {
+            live.raw = texture(gl, 'rg32ui', live.w, live.h); live.rawFbo = framebuffer(gl, [{ tex: live.raw }]);
+            live.value = texture(gl, 'rg32ui', live.w, live.h, { layers: 1 }); live.valueFbo = framebuffer(gl, [{ tex: live.value, layer: 0 }]);
+        }
+        return live;
+    }
+
+    dropLive() {
+        const { gl, live } = this;
+        if (!live) return;
+        [live.raw, live.value, live.color].forEach((t) => t && gl.deleteTexture(t.tex));
+        [live.rawFbo, live.valueFbo, live.fbo].forEach((f) => f && gl.deleteFramebuffer(f));
+        this.live = null;
     }
 
     drawLive(now, scene) {
         const { gl, view } = this, key = `${scene.id}|${view.key}`;
         const live = this.liveTarget();
         if (live.key === key && !this.queries.length) return false;
-        const cap = Math.min(this.maxIter(), 20000);
-        // resolution follows how long the last frames took
-        const want = Math.sqrt(Math.min(1, (this.rates.live * this.interval * 0.7 * this.share * 1000) / (view.width * view.height)));
-        live.scale += (Math.max(0.25, Math.min(1, want)) - live.scale) * 0.15;
+        if (this.fences.length >= 2) return true;            // the GPU is behind
+        // Resolution follows how long the last frames took. Where even a coarse picture takes too long, it
+        // makes do with fewer iterations too, as this can't be spread over several frames.
+        const want = Math.sqrt(Math.min(1, (this.pace('live', scene) * this.interval * 0.7 * this.share * this.trust(scene) * 1000) / (view.width * view.height)));
+        const cap = Math.max(100, Math.min(this.maxIter(), 20000) * Math.min(1, (want / 0.25) ** 2)) | 0;
+        live.scale += (Math.max(0.25, Math.min(live.fit, want)) - live.scale) * (want < live.scale / 2 ? 0.5 : 0.15);
         // in steps, so the picture doesn't breathe
-        const q = live.scale > 0.94 ? 1 : Math.ceil(live.scale * 8) / 8, w = Math.max(2, Math.round(view.width * q)), h = Math.max(2, Math.round(view.height * q));
+        const q = live.scale > 0.94 * live.fit ? live.fit : Math.min(live.fit, Math.ceil(live.scale * 8) / 8), w = Math.min(live.w, Math.max(2, Math.round(view.width * q))), h = Math.min(live.h, Math.max(2, Math.round(view.height * q)));
         const density = view.density + Math.log2(q), direct = this.isDirect(Math.ceil(density), scene);
         const p = this.program(scene, direct ? 'direct' : 'delta', true);
         if (!p.ready()) return true;
@@ -757,12 +828,12 @@ export class Engine {
         gl.bindVertexArray(this.vao);
         gl.disable(gl.BLEND);
         const area = (W, H) => [-1, -1, (2 * w) / W, (2 * h) / H];
-        const time = this.beginTimer('live', (w * h) / 1000);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, live.fbos[0]);
+        const time = this.beginTimer('live', (w * h) / 1000, scene);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, live.rawFbo);
         gl.viewport(0, 0, live.w, live.h);
         p.use({ ...this.sceneUniforms(scene, direct ? 'direct' : 'delta', p, ref), ...u, u_slot: [0, 0], u_steps: cap, u_maxIter: cap, u_pass: 0, u_rect: area(live.w, live.h) });
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, live.fbos[1]);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, live.valueFbo);
         this.measureLive.use({ u_raw: live.raw, u_from: [0, 0], u_to: [0, 0], u_size: [w, h], u_rect: area(live.w, live.h) });
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         this.endTimer(time);
@@ -824,11 +895,11 @@ export class Engine {
 
     // Keep what's on screen as a backdrop.
     snapshot(now) {
-        const live = this.liveTarget();
+        const live = this.liveTarget(false);
         // still showing an earlier one, or the view has jumped away from what was last drawn
         if (live.view || Math.abs(this.L - this.view.density) > 3) return;
-        this.compose(now, this.scene, this.L, live.fbos[2]);
-        Object.assign(live, { key: null, view: this.view.copy(), density: this.view.density, uw: live.w, uh: live.h, frozen: true });
+        this.compose(now, this.scene, this.L, live);
+        Object.assign(live, { key: null, view: this.view.copy(), density: this.view.density + Math.log2(live.fit), uw: live.w, uh: live.h, frozen: true });
     }
 
     // ---- colouring and composing ----
@@ -921,10 +992,10 @@ export class Engine {
         for (const [layer, rects] of byLayer) this.shadeRects(this.values, this.colorFbo[layer], layer, this.sheet, this.sheet, rects, scene, now);
 
         const backdrop = live?.view && (scene.live || !covered);
-        if (backdrop && !live.frozen && (animated || live.shadeKey !== palette)) { this.shadeRects(live.value, live.fbos[2], 0, live.w, live.h, [[0, 0, live.uw, live.uh, 2 ** (live.density - view.density)]], scene, now); live.shadeKey = palette; }
+        if (backdrop && !live.frozen && (animated || live.shadeKey !== palette)) { this.shadeRects(live.value, live.fbo, 0, live.w, live.h, [[0, 0, live.uw, live.uh, 2 ** (live.density - view.density)]], scene, now); live.shadeKey = palette; }
 
-        gl.bindFramebuffer(gl.FRAMEBUFFER, target);
-        gl.viewport(0, 0, view.width, view.height);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, target && target.fbo);
+        gl.viewport(0, 0, target ? target.w : view.width, target ? target.h : view.height);
         gl.clearColor(0.004, 0.004, 0.008, 1);
         gl.clear(gl.COLOR_BUFFER_BIT);
         gl.enable(gl.BLEND);
@@ -939,7 +1010,7 @@ export class Engine {
             gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([dx - hw, dy - hh, dx + hw, dy + hh, 0, 0, live.uw / live.w, 0, 1, 1 / k]), gl.STREAM_DRAW);
             this.composer.use({ u_color: live.color, u_half: half, u_screen: !target, u_aspect: (live.uh / live.h) / (live.uw / live.w) });
             gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, 1);
-        } else if (live && !scene.live && covered) { live.view = null; live.key = null; live.frozen = false; }
+        } else if (live && !scene.live && covered && !target) this.dropLive();       // on a phone it's a fair part of all the memory there is
         if (quads.length) {
             gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(quads), gl.STREAM_DRAW);
             this.composer.use({ u_color: this.colors, u_half: half, u_screen: !target, u_aspect: 1 });
