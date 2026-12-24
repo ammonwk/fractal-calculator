@@ -1,0 +1,108 @@
+// Checks the renderer on a real GPU: `npm run verify`.
+//
+//   exact   random samples of finished pictures are recomputed one by one in arbitrary precision; the
+//           GPU must agree to within a twentieth of a sample's width
+//   rigid   the picture is dragged with a real mouse; everything already on screen must move with it
+//           without a single pixel changing
+//   dive    frames caught in the middle of a dive must look like the same view drawn at leisure. The
+//           centres dived at are the hardest there are: spirals that take thousands of steps to unwind
+//
+// Needs Chrome. The canvas runs headless, so nothing appears.
+import { chromium } from 'playwright-core';
+import { PNG } from 'pngjs';
+import { createServer } from 'vite';
+
+const CASES = [
+    { name: 'home', tex: 'z^2+c' },
+    { name: 'spiral, 2^30', tex: 'z^2+c', x: '-0.64581435555010103', y: '-0.4338953097758349', zoom: 30 },
+    { name: 'valley, 2^75', tex: 'z^2+c', x: '-0.710402626930124421379161162629', y: '0.245617328583927545036672288501', zoom: 74.9 },
+    { name: 'dendrite, 2^3000', tex: 'z^2+c', x: '0', y: '1', zoom: 3000, count: 8 },
+    { name: 'default, 2^55', tex: 'z^2+c+az-\\frac{a}{2}', params: { a: 0.185 }, x: '-0.678657907791945402831146', y: '0.426664829985944848989021', zoom: 55 },
+    { name: 'z^2-zc, 2^70', tex: 'z^2-zc+\\frac{1}{5}', x: '-0.33816482813766661427448438415', y: '0.40000657049939860072188832176', zoom: 70 },
+    { name: 'log, 2^40', tex: 'z^2+c+\\log\\left(z+a\\right)', params: { a: 1.22 }, x: '-1.01561935334325426084', y: '-0.38766682287928233563', zoom: 40 },
+    { name: 'Julia, 2^8', tex: 'z^2+c', julia: [-0.5130737943056363, 0.5055118110236221], x: '0.0966796875', y: '0.1806640625', zoom: 8 },
+];
+
+const DIVES = [
+    { name: 'tight spiral', x: '-0.743758766322306719317083402102404588622553082098101851274684', y: '0.105930082381119833307963758509123644561492025832811174252044' },
+    { name: 'wide spiral', x: '-0.746902666133435117051250816877329012199502175884533860561246', y: '0.110510743449791851655889438330871484482867036426673471062671' },
+];
+
+const vite = await createServer({ server: { port: 0 }, logLevel: 'error' });
+await vite.listen();
+const url = `${vite.resolvedUrls.local[0]}tools/lab.html`;
+const { compileFormula } = await vite.ssrLoadModule('/src/engine/formula.js');
+const { BigContext, Escaped, bigEvaluator, toNumber } = await vite.ssrLoadModule('/src/engine/bigfixed.js');
+const { readFormula } = await vite.ssrLoadModule('/src/fractal.js');
+const browser = await chromium.launch({ channel: 'chrome', args: ['--ignore-gpu-blocklist', '--enable-gpu', ...(process.platform === 'linux' ? ['--use-angle=gl-egl'] : [])] });
+const open = async () => {
+    const page = await browser.newPage({ viewport: { width: 900, height: 600 } });
+    await page.goto(url);
+    await page.waitForFunction('window.ready');
+    return page;
+};
+let failures = 0;
+const report = (ok, name, detail) => { if (!ok) failures++; console.log(`${ok ? '✓' : '✗'} ${name.padEnd(24)} ${detail}`); };
+
+/** The smooth iteration count of one sample, nudged by (dx, dy) sample widths; Infinity if it never escapes. */
+function exact({ tex, params = {}, julia }, s, limit, dx = 0, dy = 0) {
+    const variables = Object.fromEntries(Object.entries(params).map(([k, value]) => [k, { value }]));
+    const program = compileFormula(readFormula(tex, variables).ast, params, { julia }), P = s.bits + 90, k = new BigContext(P);
+    const place = (v, d) => (BigInt(v) << 90n) + (BigInt(Math.round(d * 2 ** 40)) << 51n), at = [place(s.x, dx), place(s.y, dy)];
+    const step = bigEvaluator(program, k, at);
+    let z = julia ? at : [0n, 0n];
+    for (let n = 1; n <= limit; n++) {
+        try { z = step(z); } catch (e) { if (e instanceof Escaped) return n; throw e; }
+        const size = Math.hypot(toNumber(z[0], P), toNumber(z[1], P));
+        if (size > 100) return n - Math.log(Math.log(size) / Math.log(100)) / Math.log(program.degree);
+    }
+    return Infinity;
+}
+
+for (const c of CASES) {
+    const page = await open();
+    const info = await page.evaluate((x) => window.show(x), c), samples = await page.evaluate((n) => window.samples(n), c.count || 40);
+    await page.close();
+    let bad = 0, checked = 0;
+    for (const s of samples) {
+        const escaped = s.status === 1, limit = escaped ? s.count + 4000 : 3000, want = exact(c, s, limit);
+        checked++;
+        if (!escaped) { if (want !== Infinity) bad++; continue; }
+        if (Math.abs(s.count - want) < 0.03) continue;
+        // counts change wildly between neighbours near the set, so ask what's true a hair away instead
+        const near = Array.from({ length: 8 }, (_, i) => exact(c, s, limit, 0.05 * Math.cos(i * 0.785), 0.05 * Math.sin(i * 0.785))).concat(want);
+        if (s.count < Math.min(...near) - 0.03 || s.count > Math.max(...near) + 0.03) bad++;
+    }
+    // a couple of samples per hundred sit in true chaos, where eight probes can't bracket the answer
+    report(checked > 0 && bad <= checked * 0.04, `exact: ${c.name}`, `${checked - bad}/${checked} samples, orbit ${info.orbit?.length ?? 'not needed'}`);
+}
+
+for (const c of [CASES[0], CASES[2]]) {
+    const page = await open(), shot = async () => PNG.sync.read(await page.screenshot());
+    await page.evaluate((x) => window.show(x), c);
+    const before = await shot();
+    await page.mouse.move(450, 300);
+    await page.mouse.down();
+    let worst = 0;
+    for (const [x, y] of [[23, 11], [83, -9], [173, 31], [143, 56], [263, 116], [223, -14]]) {
+        await page.mouse.move(450 + x, 300 + y, { steps: 6 });
+        await page.evaluate(() => new Promise((r) => { requestAnimationFrame(() => requestAnimationFrame(r)); }));
+        const now = await shot(), { width: w, height: h } = now;
+        for (let py = Math.max(0, y); py < h + Math.min(0, y); py++) for (let px = Math.max(0, x); px < w + Math.min(0, x); px++) for (let k = 0; k < 3; k++) {
+            worst = Math.max(worst, Math.abs(now.data[4 * (py * w + px) + k] - before.data[4 * ((py - y) * w + px - x) + k]));
+        }
+    }
+    await page.close();
+    report(worst <= 1, `rigid: ${c.name}`, `largest change while sliding ${worst}/255 (1 is dithering)`);
+}
+
+for (const c of DIVES) {
+    const page = await open(), seen = await page.evaluate((x) => window.dive(x), { tex: 'z^2+c', zoom: 8, speed: 1.6, seconds: 9, ...c });
+    await page.close();
+    const worst = Math.max(...seen.map((s) => s.wrong));
+    report(worst < 0.15, `dive: ${c.name}`, `${seen.map((s) => `2^${s.zoom.toFixed(0)}: ${(100 * s.wrong).toFixed(1)}%`).join(', ')} of the screen off`);
+}
+
+await browser.close();
+await vite.close();
+process.exit(failures ? 1 : 0);

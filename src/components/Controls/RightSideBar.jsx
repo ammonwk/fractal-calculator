@@ -175,4 +175,4 @@ function RightSideBar({ onShare, onCapture, onResetView, onZoom, onDive, diving,
     );
 }
 
-export default RightSideBar;
+export default RightSideBar;

@@ -17,12 +17,12 @@ function draw(fractal, size) {
     }
     return new Promise((resolve, reject) => {
         const timer = setTimeout(() => finish(reject, new Error('Timed out')), 15000);
-        const finish = (settle, value) => { clearTimeout(timer); engine.onIdle = null; engine.onError = () => {}; settle(value); };
+        const finish = (settle, value) => { clearTimeout(timer); engine.onFinished = null; engine.onError = () => {}; settle(value); };
         const settings = formulaSettings(fractal), view = savedView(fractal);
         engine.onError = (error) => finish(reject, error);
         engine.setScheme(fractal.colorScheme || 'Rainbow');
         engine.setView(view.x, view.y, view.zoom);
         engine.setFormula(settings);
-        engine.onIdle = () => { engine.compose(performance.now(), engine.scene, engine.L); finish(resolve, engine.canvas.toDataURL('image/jpeg', 0.9)); };
+        engine.onFinished = () => finish(resolve, engine.canvas.toDataURL('image/jpeg', 0.9));
     });
 }

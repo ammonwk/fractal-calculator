@@ -4,100 +4,16 @@
 import { compileFormula, evalTrees } from './formula.js';
 import { deltaCode } from './codegen.js';
 import { Program, framebuffer, getContext, texture } from './gl.js';
+import { BEST_FRAGMENT, DETAIL_FRAGMENT, PROBE_FRAGMENT, SHARES, STATS_BITS, STATS_FRAGMENT, SUMMIT_FRAGMENT, SUMMIT_TILES, answers, ask } from './probes.js';
 import { ANIMATED, SCHEMES, SHADE_FRAGMENT, SHADE_VERTEX } from './palettes.js';
 import { References } from './references.js';
-import { COMPOSE_FRAGMENT, COMPOSE_VERTEX, HEAD, QUAD_VERTEX, STATUS, deltaShader, directShader, measureShader } from './shaders.js';
+import { COMPOSE_FRAGMENT, COMPOSE_VERTEX, QUAD_VERTEX, deltaShader, directShader, measureShader } from './shaders.js';
 import { Level, TILE, View, tileKey, toDouble } from './view.js';
 
 const STORED = TILE + 2;                 // a tile in the cache carries a 1-sample border for filtering
 const BLOCK = TILE + 4;                  // while iterating, one more so gradients exist at the border
 const FADE = 220;                        // ms for new detail to dissolve in
 const DIRECT_LIMIT = 17;                 // finest level (samples 2^-17 apart) that plain floats can draw
-
-// What the scheduler wants to know about a finished tile, squeezed into STATS_BITS bits:
-//   0-5  2 log2 of the average iteration count      6-8  share of samples still undecided
-//   9-10 share that escaped only just before the limit
-const STATS_BITS = 11, MEAN_BITS = 6;
-const SHARES = [0, 0.01, 0.04, 0.1, 0.2, 0.35, 0.6, 0.9];
-const STATS_FRAGMENT = `${HEAD}${STATUS}
-uniform usampler2DArray u_values;
-uniform ivec4 u_at[64];       // x, y, layer, iteration limit
-layout(location = 0) out uvec4 o_stats;
-void main() {
-  ivec4 tile = u_at[int(gl_FragCoord.x)];
-  uint late = 0u, open = 0u, count = 0u;
-  float sum = 0.0;
-  for (int i = 0; i < 100; i++) {
-    uint v = texelFetch(u_values, tile.xyz + ivec3((i % 10) * 13 + 5, (i / 10) * 13 + 5, 0), 0).x, n = v & 0x0fffffffu;
-    uint st = v >> 28;
-    if (st == ESCAPED) { if (n > uint(tile.w) / 2u) late++; sum += float(n); count++; }
-    else if (st != INSIDE) open++;
-  }
-  uint mean = uint(min(63.0, 2.0 * log2(1.0 + sum / max(float(count), 1.0))));
-  uint o = open == 0u ? 0u : open < 3u ? 1u : open < 7u ? 2u : open < 15u ? 3u : open < 28u ? 4u : open < 48u ? 5u : open < 75u ? 6u : 7u;
-  uint l = late < 1u ? 0u : late < 3u ? 1u : late < 7u ? 2u : 3u;
-  o_stats = uvec4(mean | (o << 6) | (l << 9), 0, 0, 0);
-}`;
-// Draws something only where a tile holds detail finer than its samples. In smooth stretches the
-// distance estimate guarantees nothing is hiding between samples, so finer tiles can be skipped.
-const DETAIL_FRAGMENT = `${HEAD}${STATUS}
-uniform usampler2DArray u_values;
-uniform ivec3 u_at;
-layout(location = 0) out uvec4 o;
-void main() {
-  ivec3 p = u_at + ivec3(ivec2(gl_FragCoord.xy), 0);
-  uvec2 v = texelFetch(u_values, p, 0).xy;
-  uint st = v.x >> 28;
-  uvec2 a = texelFetch(u_values, p + ivec3(1, 0, 0), 0).xy, b = texelFetch(u_values, p + ivec3(0, 1, 0), 0).xy;
-  if ((st == ESCAPED || st == INSIDE) && a.x >> 28 == st && b.x >> 28 == st) {
-    if (st == INSIDE) discard;
-    uint lm = (v.y >> 10) & 2047u;
-    float slope = lm == 0u ? 0.0 : exp2(float(lm) / 48.0 - 14.0), angle = float(v.y >> 21) / 2048.0 * 6.283185307;
-    // smooth means gentle, and the neighbours are where the slope says they should be
-    vec2 d = vec2(float(int(a.x) - int(v.x)), float(int(b.x) - int(v.x))) + vec2(float(a.y & 1023u) - float(v.y & 1023u), float(b.y & 1023u) - float(v.y & 1023u)) / 1024.0;
-    d = abs(d - slope * vec2(cos(angle), sin(angle)));
-    if (slope < 0.125 && max(d.x, d.y) < 0.012 + 0.25 * slope) discard;
-  }
-  o = uvec4(1);
-}`;
-const PROBE_FRAGMENT = `${HEAD}
-uniform usampler2D u_stats;
-uniform int u_index, u_bit;
-layout(location = 0) out uvec4 o;
-void main() {
-  if (((texelFetch(u_stats, ivec2(u_index, 0), 0).x >> u_bit) & 1u) == 0u) discard;
-  o = uvec4(1);
-}`;
-
-// The most promising sample to dive towards: near where we're heading, with an iteration count that
-// suits the depth. Low counts are empty space; the highest are dust that takes forever and looks like
-// noise; between them are the spirals and miniatures. One pixel per tile, then one for the best of
-// them: weight (16 bits, always odd) | tile (8 bits) | sample (8 bits).
-const SUMMIT_TILES = 120;
-const SUMMIT_FRAGMENT = `${HEAD}${STATUS}
-uniform usampler2DArray u_values;
-uniform ivec4 u_at[${SUMMIT_TILES}];     // x, y, layer, unused
-uniform vec2 u_place[${SUMMIT_TILES}];   // tile corner relative to where we're heading, in screen heights
-uniform float u_step, u_target;
-layout(location = 0) out uvec4 o;
-void main() {
-  int k = int(gl_FragCoord.x);
-  uint best = 0u;
-  for (int i = 0; i < 225; i++) {
-    ivec2 q = ivec2(i % 15, i / 15) * 8 + 8;
-    uvec2 v = texelFetch(u_values, ivec3(u_at[k].xy + q, u_at[k].z), 0).xy;
-    if (v.x >> 28 != ESCAPED) continue;
-    float n = float(v.x & 0x0fffffffu), d = length(u_place[k] + vec2(q) * u_step);
-    float w = 3.0 * min(n / u_target, 1.0) - 1.5 * max(0.0, log2(n / u_target) - 0.6) - 4.0 * d;
-    best = max(best, ((uint(clamp((w + 12.0) * 4000.0, 1.0, 65534.0)) | 1u) << 16) | (uint(k) << 8) | uint(i));
-  }
-  o = uvec4(best, 0, 0, 0);
-}`;
-const BEST_FRAGMENT = `${HEAD}
-uniform usampler2D u_stats;
-uniform int u_count;
-layout(location = 0) out uvec4 o;
-void main() { uint b = 0u; for (int i = 0; i < u_count; i++) b = max(b, texelFetch(u_stats, ivec2(i, 0), 0).x); o = uvec4(b, 0, 0, 0); }`;
 
 // How fast this GPU turned out to be last time, so the first frames are sized right.
 const MEMORY = 'juliascope.speed';
@@ -111,6 +27,7 @@ export class Engine {
         this.onError = onError;
         this.view = new View();
         this.motion = null;              // set by the gesture controller; moves the view each frame
+        this.onFinished = null;          // called at the end of a frame that left nothing to improve
         this.focus = [0, 0];             // where attention is, in pixels from the centre
         this.zoomSpeed = 0;              // octaves per second, for looking ahead
         this.quality = 1;
@@ -123,7 +40,8 @@ export class Engine {
         this.raf = 0;
         this.last = performance.now();
         this.start = this.last;
-        this.interval = 16.7;
+        this.interval = 16.7;            // the display's frame time, as measured from
+        this.recent = [];                // the latest frame times
         this.share = 1;
         this.rates = { direct: 400, delta: 150, live: 300, ...remembered() };   // units of work per ms, measured as we go
         this.shaded = null;
@@ -144,6 +62,7 @@ export class Engine {
         const gl = this.gl = getContext(this.canvas);
         gl.getExtension('EXT_color_buffer_float');
         this.timer = gl.getExtension('EXT_disjoint_timer_query_webgl2');
+        this.untimed = {};               // work handed out this frame, where there is no timer
         this.programs.clear();
         this.vao = gl.createVertexArray();
         this.instances = gl.createBuffer();
@@ -232,7 +151,6 @@ export class Engine {
         this.settings = settings;
         this.settingsValues = values;
         const now = performance.now();
-        if (moving) this.liveUntil = now + 250;
         const live = moving || animating;
         // integer exponents get exact repeated multiplication, but only once the value has settled
         const program = compileFormula(ast, params, { specialize: !live, julia: julia ? c : null, legacyTan });
@@ -272,6 +190,9 @@ export class Engine {
         return !(scene.program.nodes[scene.program.root].dep & 1) || L + Math.max(0, Math.log2(Math.max(Math.abs(x), Math.abs(y)))) <= DIRECT_LIMIT;
     }
 
+    /** Whether the colours drift on their own, so that frames never stop. */
+    get animated() { return ANIMATED.has(SCHEMES[this.scheme]); }
+
     maxIter(scene = this.scene) {
         // grows with depth in steps, so that "reached the limit" means the same for tiles made moments apart
         const depth = Math.max(0, this.view.zoom - 3), growth = 2 ** (Math.ceil(2 * Math.log2(1 + depth / 8)) / 2);
@@ -287,10 +208,13 @@ export class Engine {
         if (this.disposed || this.lost) return;
         const dt = Math.min(100, Math.max(1, now - this.last));
         this.last = now;
-        // The display's own frame time is the shortest seen lately. While something is moving, our
-        // share of it shrinks when frames arrive late and recovers after.
+        // The display's own frame time is about the shortest seen lately (timestamps jitter, so not the
+        // very shortest). While something is moving, our share of it shrinks when frames arrive late
+        // and recovers after.
         if (this.chained) {
-            this.interval = dt < this.interval && dt > 3 ? dt : Math.min(16.7, this.interval * 1.002);
+            this.recent.push(dt);
+            if (this.recent.length > 40) this.recent.shift();
+            if (this.recent.length > 8) this.interval = Math.max(4, Math.min(34, [...this.recent].sort((a, b) => a - b)[2]));
             if (this.moving || this.scene?.live) this.share = Math.max(0.3, Math.min(1, dt > this.interval * 1.5 ? this.share * 0.85 : this.share + 0.02));
         }
         this.chained = true;
@@ -299,12 +223,12 @@ export class Engine {
         if (busy) this.raf = requestAnimationFrame(this.tick);
         else if (this.scene) {
             try { localStorage.setItem(MEMORY, JSON.stringify(this.rates)); } catch { /* private browsing */ }
-            this.onIdle?.();
         }
     }
 
     frame(now, dt) {
         this.frameId++;
+        if (!this.timer) this.guessRates(dt);
         const moving = this.moving = this.motion ? this.motion(dt) : false;
         if (moving) this.onView();
         this.collect(now);
@@ -325,7 +249,9 @@ export class Engine {
         if (scene.live) working = this.drawLive(now, scene);
         else working = this.fillTiles(now, scene, L, moving);
         const still = this.compose(now, scene, L);
-        return moving || working || !still || !!this.next || !!this.settleAt || this.statsReads.length > 0 || this.queries.length > 0;
+        const busy = moving || working || !still || !!this.next || !!this.settleAt || this.statsReads.length > 0 || this.queries.length > 0;
+        if (!busy) this.onFinished?.();
+        return busy || this.animated;
     }
 
     readyToShow(scene) {
@@ -398,10 +324,11 @@ export class Engine {
             }
         }
         // Every tile gets a modest iteration allowance first; those with samples still undecided come
-        // back for four times as many, after everything else, so a hard spot never holds up the rest.
+        // back for four times as many. A few specks can wait until everything else is done, but a real
+        // gap goes ahead of finer detail.
         if (!t.block && (t.slot < 0 || (t.unfinished && t.cap < this.cap))) {
             t.goal = Math.min(this.cap, t.cap ? t.cap * 4 : this.allowance(t));
-            if (t.cap) t.priority += 8 + Math.log2(t.goal / 600);
+            if (t.cap) t.priority += t.hard > 0.05 ? 0.5 : 8 + Math.log2(t.goal / 600);
             this.queue.push(t);
         }
         return t;
@@ -410,32 +337,25 @@ export class Engine {
     askDetail(t, parts) {
         const { gl } = this;
         if (!this.detail.ready() || this.detailReads.length > 64) return;
-        const s = this.slotAt(t.slot), size = TILE / parts, bits = [];
+        const s = this.slotAt(t.slot), size = TILE / parts;
         t.asking = true;
         gl.bindVertexArray(this.vao);
         gl.disable(gl.BLEND);
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.probeFbo);
         gl.viewport(0, 0, 256, 256);
         this.detail.use({ u_values: this.values, u_rect: [-1, -1, size / 128, size / 128] });
-        for (let j = 0; j < parts; j++) for (let i = 0; i < parts; i++) {
-            const q = gl.createQuery();
-            this.detail.set({ u_at: [s.x + 1 + i * size, s.y + 1 + j * size, s.layer] });
-            gl.beginQuery(gl.ANY_SAMPLES_PASSED, q);
-            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-            gl.endQuery(gl.ANY_SAMPLES_PASSED);
-            bits.push(q);
-        }
-        this.detailReads.push({ t, parts, bits });
+        const queries = ask(gl, parts * parts, (k) => this.detail.set({ u_at: [s.x + 1 + (k % parts) * size, s.y + 1 + Math.floor(k / parts) * size, s.layer] }));
+        this.detailReads.push({ t, parts, queries });
     }
 
     readDetail() {
         const { gl } = this;
         while (this.detailReads.length) {
-            const { t, parts, bits } = this.detailReads[0];
-            if (!gl.getQueryParameter(bits[bits.length - 1], gl.QUERY_RESULT_AVAILABLE)) return;
+            const { t, parts, queries } = this.detailReads[0], rough = answers(gl, queries);
+            if (!rough) return;
             this.detailReads.shift();
             t.asking = false;
-            t.smooth = { parts, map: bits.map((q) => { const rough = gl.getQueryParameter(q, gl.QUERY_RESULT); gl.deleteQuery(q); return !rough; }) };
+            t.smooth = { parts, map: rough.map((r) => !r) };
         }
     }
 
@@ -494,7 +414,7 @@ export class Engine {
         return waiting || this.held || this.queue.length > 0 || this.blocks.some((b) => b.tile) || !!this.references.pending;
     }
 
-    /** Moves queued tiles into free blocks. Returns false if some have to wait for a program or orbit. */
+    /** Moves queued tiles into free blocks. Returns true if some have to wait for a program or orbit. */
     fillBlocks(now, scene, room) {
         const rest = [];
         let blocked = false;
@@ -560,7 +480,6 @@ export class Engine {
             if (!any) break;
             for (const b of this.blocks) if (b.tile && b.steps >= b.cap) this.complete(b, now);
         }
-        this.spentLog = +spent.toFixed(1);
         // a few stubborn samples shouldn't hold back a tile that's otherwise finished
         for (const b of this.blocks) if (b.tile && (b.published ? now - b.published > 700 : b.tile.slot < 0 && now - b.since > 220)) {
             this.publish(b, now);
@@ -604,7 +523,7 @@ export class Engine {
         gl.bindVertexArray(this.vao);
         gl.disable(gl.BLEND);
         const time = this.beginTimer(kind, cost), pass = ++this.passId;
-        const query = !this.asked || this.asked !== this.frameId;
+        const query = this.askedFrame !== this.frameId;      // one completion query per block and frame is plenty
         for (const side of [0, 1]) {
             const src = this.state[side].t;
             let ref;
@@ -626,7 +545,7 @@ export class Engine {
                 b.passes++; b.steps += steps;
             }
         }
-        this.asked = this.frameId;
+        this.askedFrame = this.frameId;
         this.endTimer(time);
         return cost;
     }
@@ -641,12 +560,22 @@ export class Engine {
 
     beginTimer(kind, units) {
         const { gl, timer } = this;
-        if (!timer) return null;
+        if (!timer) { this.untimed[kind] = (this.untimed[kind] || 0) + units; return null; }
         const q = { query: gl.createQuery(), kind, units };
         gl.beginQuery(timer.TIME_ELAPSED_EXT, q.query);
         return q;
     }
     endTimer(q) { if (q) { this.gl.endQuery(this.timer.TIME_ELAPSED_EXT); this.queries.push(q); } }
+
+    // Not every browser lets us time the GPU. Without that, ask for more until frames come late: boldly
+    // while the picture holds still, carefully while it moves, where every late frame is a stutter.
+    guessRates(dt) {
+        const work = Object.entries(this.untimed), ms = work.reduce((sum, [kind, units]) => sum + units / this.rates[kind], 0);
+        this.untimed = {};
+        if (ms < 3) return;
+        const late = dt > Math.max(this.interval * 1.6, ms * 1.35), more = this.moving || this.scene?.live ? 1.005 : 1.15;
+        for (const [kind] of work) this.rates[kind] = Math.min(1e5, Math.max(5, this.rates[kind] * (late ? 0.8 : more)));
+    }
 
     // Pick up answers the GPU has finished since last frame.
     collect(now) {
@@ -660,7 +589,6 @@ export class Engine {
             const seen = q.units / ms, r = this.rates[q.kind];
             this.rates[q.kind] = Math.min(1e6, Math.max(2, r + (Math.min(seen, r * 2) - r) * (seen < r ? 0.6 : 0.25)));
         }
-        if (!timer && this.interval) for (const k in this.rates) this.rates[k] = Math.max(5, Math.min(2000, this.rates[k] * (this.interval > 24 ? 0.93 : 1.01)));
         for (const b of this.blocks) {
             if (!b.query || !gl.getQueryParameter(b.query, gl.QUERY_RESULT_AVAILABLE)) continue;
             const running = gl.getQueryParameter(b.query, gl.QUERY_RESULT);
@@ -722,20 +650,18 @@ export class Engine {
 
     // ---- learning how many iterations this region needs ----
 
-    // Reading GPU memory back stalls the page until the GPU has caught up. Occlusion queries don't,
-    // and each can answer one yes/no question, so the answers come back a bit at a time.
     readStats() {
         const { gl } = this;
         while (this.statsReads.length) {
-            const { tiles, bits, first, scene } = this.statsReads[0];
-            if (!gl.getQueryParameter(bits[bits.length - 1], gl.QUERY_RESULT_AVAILABLE)) break;
+            const { tiles, queries, scene } = this.statsReads[0], bits = answers(gl, queries);
+            if (!bits) break;
             this.statsReads.shift();
             this.statsFrame = this.frameId;
             let at = 0;
             tiles.forEach((t, i) => {
                 let v = 0;
-                for (let k = first[i]; k < STATS_BITS; k++) { const q = bits[at++]; if (gl.getQueryParameter(q, gl.QUERY_RESULT)) v |= 1 << k; gl.deleteQuery(q); }
-                if (first[i] === 0) t.mean = 2 ** (((v & 63) + 0.5) / 2);
+                for (let k = 0; k < STATS_BITS; k++) if (bits[at++]) v |= 1 << k;
+                t.mean = 2 ** (((v & 63) + 0.5) / 2);
                 t.hard = SHARES[(v >> 6) & 7];
                 if (t.hard > 0 || t.unfinished) t.stale = true;      // what its undecided samples look like may change
                 t.unfinished = t.hard > 0;
@@ -754,7 +680,7 @@ export class Engine {
             if (means) scene.typical = sum / means;
             // (unless the last raise already made no difference)
             const share = open / Math.max(1, seen), futile = scene.raisedAt === this.L && share > 0.85 * scene.raisedShare;
-            if ((late > 0.01 * seen || (share > 0.05 && !futile)) && this.maxIter() < 4e7 && !scene.live) {
+            if ((late > 0.003 * seen || (share > 0.01 && !futile)) && this.maxIter() < 4e7 && !scene.live) {
                 Object.assign(scene, { boost: scene.boost * 2, raisedAt: this.L, raisedShare: share });
                 this.cap = this.maxIter();
             }
@@ -762,7 +688,7 @@ export class Engine {
         if (this.statsReads.length > 2 || !this.stats.ready() || !this.probe.ready()) return;
         const batch = this.statsQueue.splice(0, 32).filter((t) => t.slot >= 0);
         if (!batch.length) return;
-        const at = new Int32Array(256), bits = [];
+        const at = new Int32Array(256);
         batch.forEach((t, i) => { const s = this.slotAt(t.slot); at.set([s.x + 1, s.y + 1, s.layer, t.cap], 4 * i); });
         gl.bindVertexArray(this.vao);
         gl.disable(gl.BLEND);
@@ -773,17 +699,9 @@ export class Engine {
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.probeFbo);
         gl.viewport(0, 0, 1, 1);
         this.probe.use({ u_stats: this.statsTex, u_rect: [-1, -1, 2, 2] });
-        // only the rough tiles' averages are needed: they predict the cost of the fine ones
-        const first = batch.map((t) => (t.level.L < this.L ? 0 : MEAN_BITS));
-        for (let i = 0; i < batch.length; i++) for (let k = first[i]; k < STATS_BITS; k++) {
-            const q = gl.createQuery();
-            this.probe.set({ u_index: i, u_bit: k });
-            gl.beginQuery(gl.ANY_SAMPLES_PASSED, q);
-            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-            gl.endQuery(gl.ANY_SAMPLES_PASSED);
-            bits.push(q);
-        }
-        this.statsReads.push({ tiles: batch, bits, first, scene: this.scene });
+        const questions = batch.flatMap((_, i) => Array.from({ length: STATS_BITS }, (__, k) => ({ u_index: i, u_bit: k })));
+        const queries = ask(gl, questions.length, (k) => this.probe.set(questions[k]));
+        this.statsReads.push({ tiles: batch, queries, scene: this.scene });
     }
 
     // ---- live path: one screen-sized pass per frame ----
@@ -841,27 +759,18 @@ export class Engine {
     // The live path has no tiles to know where detail is, so ask about patches of its picture directly.
     askLiveDetail(live, w, h, density) {
         const { gl } = this;
-        if (this.livePatches?.bits || !this.detail.ready()) return;
-        const size = Math.min(128, Math.max(16, Math.ceil(h / 14))), nx = Math.floor((w - 1) / size), ny = Math.floor((h - 1) / size), bits = [];
+        if (this.livePatches?.queries || !this.detail.ready()) return;
+        const size = Math.min(128, Math.max(16, Math.ceil(h / 14))), nx = Math.floor((w - 1) / size), ny = Math.floor((h - 1) / size);
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.probeFbo);
         gl.viewport(0, 0, 256, 256);
         this.detail.use({ u_values: live.value, u_rect: [-1, -1, size / 128, size / 128] });
-        for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
-            const q = gl.createQuery();
-            this.detail.set({ u_at: [i * size, j * size, 0] });
-            gl.beginQuery(gl.ANY_SAMPLES_PASSED, q);
-            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-            gl.endQuery(gl.ANY_SAMPLES_PASSED);
-            bits.push(q);
-        }
-        this.livePatches = { bits, nx, size, w, h, density, view: this.view.copy(), ready: this.livePatches?.ready };
+        const queries = ask(gl, nx * ny, (k) => this.detail.set({ u_at: [(k % nx) * size, Math.floor(k / nx) * size, 0] }));
+        this.livePatches = { queries, nx, size, w, h, density, view: this.view.copy(), ready: this.livePatches?.ready };
     }
 
     readLiveDetail() {
-        const { gl } = this, p = this.livePatches;
-        if (!p?.bits || !gl.getQueryParameter(p.bits[p.bits.length - 1], gl.QUERY_RESULT_AVAILABLE)) return;
-        const rough = p.bits.map((q) => { const r = !!gl.getQueryParameter(q, gl.QUERY_RESULT); gl.deleteQuery(q); return r; });
-        this.livePatches = { ready: { ...p, bits: null, rough } };
+        const p = this.livePatches, rough = p?.queries && answers(this.gl, p.queries);
+        if (rough) this.livePatches = { ready: { ...p, queries: null, rough } };
     }
 
     /**
@@ -929,23 +838,15 @@ export class Engine {
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.probeFbo);
         this.probe.use({ u_stats: this.bestTex, u_index: 0, u_rect: [-1, -1, 2, 2] });
-        const bits = Array.from({ length: 17 }, (_, k) => {
-            const q = gl.createQuery();
-            this.probe.set({ u_bit: k });
-            gl.beginQuery(gl.ANY_SAMPLES_PASSED, q);
-            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-            gl.endQuery(gl.ANY_SAMPLES_PASSED);
-            return q;
-        });
-        this.seeking = { bits, tiles, near, r: g.r, view: view.copy() };
+        const queries = ask(gl, 17, (k) => this.probe.set({ u_bit: k }));
+        this.seeking = { queries, tiles, near, r: g.r, view: view.copy() };
     }
 
     readSummit() {
-        const { gl } = this, s = this.seeking;
-        if (!s || !gl.getQueryParameter(s.bits[16], gl.QUERY_RESULT_AVAILABLE)) return;
+        const s = this.seeking, bits = s && answers(this.gl, s.queries);
+        if (!bits) return;
         this.seeking = null;
-        let v = 0;
-        s.bits.forEach((q, k) => { if (gl.getQueryParameter(q, gl.QUERY_RESULT)) v |= 1 << k; gl.deleteQuery(q); });
+        const v = bits.reduce((sum, bit, k) => sum + (bit ? 2 ** k : 0), 0);
         const tile = s.tiles[(v >> 8) & 255], i = v & 255;
         if (v >> 16 && tile) this.found = { view: s.view, x: tile.x + s.near[0] + ((i % 15) * 8 + 8) / s.r, y: -(tile.y - s.near[1] + (Math.floor(i / 15) * 8 + 8) / s.r) };
     }
@@ -987,15 +888,14 @@ export class Engine {
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, rects.length);
     }
 
-    /** Draws the frame, to the screen by default. Returns true when nothing is still fading or animating. */
+    /** Draws the frame, to the screen by default. Returns true when nothing is missing or still fading in. */
     compose(now, scene, L, target = null) {
-        const { gl, view } = this;
+        const { gl, view, animated } = this;
         if (!this.composer.ready() || !this.shade.ready()) return false;
-        const animated = ANIMATED.has(SCHEMES[this.scheme]);
         // shading works in screen pixels, so it follows the zoom in steps too small to see
         const palette = `${this.scheme}|${this.relief}|${Math.round(view.density * 12)}`;
         const quads = [], used = new Set();
-        let covered = true, still = !animated, blur = 0, cells = 0, holes = 0;
+        let covered = true, still = true, blur = 0, cells = 0, holes = 0;
         const { live } = this;
         const add = (x0, y0, x1, y1, u, v, size, layer, alpha, r) => quads.push(x0, y0, x1, y1, u / this.sheet, v / this.sheet, size / this.sheet, layer, alpha, r);
 
@@ -1048,14 +948,15 @@ export class Engine {
             if (this.shaded !== palette) { this.tiles.forEach((t) => { t.stale = true; }); this.shaded = palette; }
         }
 
-        // colour whatever changed
+        // Colour whatever changed. Undecided samples let the rougher picture through where they're many;
+        // the odd few are nearly always the set itself or its dust, and look right dark.
         const byLayer = new Map();
         const settled = this.cap === this.shadedCap;
         this.shadedCap = this.cap;
         for (const t of used) if (animated || t.stale || (!settled && t.unfinished)) {
             const s = this.slotAt(t.slot);
             if (!byLayer.has(s.layer)) byLayer.set(s.layer, []);
-            byLayer.get(s.layer).push([s.x, s.y, STORED, STORED, 2 ** (t.level.L - view.density), t.cap < this.cap || t.hard === undefined ? 1 : 0]);
+            byLayer.get(s.layer).push([s.x, s.y, STORED, STORED, 2 ** (t.level.L - view.density), t.hard === undefined || (t.cap < this.cap && t.hard > 0.1) ? 1 : 0]);
             t.stale = false;
         }
         for (const [layer, rects] of byLayer) this.shadeRects(this.values, this.colorFbo[layer], layer, this.sheet, this.sheet, rects, scene, now);
@@ -1107,5 +1008,7 @@ export class Engine {
         this.references.dispose();
         this.canvas.removeEventListener('webglcontextlost', this.onLost);
         this.canvas.removeEventListener('webglcontextrestored', this.onRestored);
+        // hand the memory back now rather than whenever the canvas gets collected
+        this.gl.getExtension('WEBGL_lose_context')?.loseContext();
     }
 }

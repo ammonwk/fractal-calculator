@@ -10,29 +10,38 @@ JuliaScope is a high-performance web application for exploring and visualizing m
 
 ## Features
 
-- **LaTeX to GLSL Compilation**: Custom parser transforms mathematical expressions into optimized shader code
-- **Real-time Rendering**: GPU-accelerated computation using WebGL2 fragment shaders
-- **Interactive Visualization**: Smooth pan/zoom with touch support and dynamic quality scaling
-- **Advanced Graphics**: FXAA anti-aliasing, framebuffer optimization, and adaptive resolution
-- **State Management**: Shareable fractal states through URL encoding and MongoDB persistence
+- **Endless zoom**: any formula, to any depth your patience allows. 10³⁰⁰ is comfortable; detail there is computed exactly, not guessed
+- **LaTeX to GLSL compilation**: type an equation, get a GPU program
+- **Dive forever**: press ∞ and it flies on by itself, steering towards the interesting parts
+- **Live variables and Julia sets**: drag or animate a parameter and the picture follows
+- **Sharing**: a link reproduces the exact spot, however deep
 
-## Technical Architecture
+## How it works
 
 ```
-Frontend (React)
-├─ FractalEditor: Main UI and state management
-├─ EquationParser: LaTeX tokenization and GLSL generation
-└─ FractalCanvas: WebGL2 context and shader management
-
-Backend (Node.js/Express)
-├─ REST API: Fractal state persistence
-├─ Security: Rate limiting, CORS, and CSP headers
-└─ Database: MongoDB for state storage
+src/engine/            the renderer; no React, no dependencies
+├─ formula.js          equation → deduplicated instruction graph
+├─ codegen.js          graph → GLSL, both direct and as differences
+├─ bigfixed.js, jets.js   the same graph in arbitrary precision, and its derivatives
+├─ orbit.js (+ worker) reference orbits and the table of jumps
+├─ shaders.js          iterate → measure → shade → compose
+├─ engine.js           tiles, scheduling, compositing
+├─ probes.js           asking the GPU questions without stalling
+├─ gestures.js         mouse, touch, keyboard, dives
+└─ palettes.js         colour
+src/components/        the interface around it
+service/               Express + MongoDB, for saved fractals
 ```
+
+**Why the picture never shimmers.** Samples belong to an endless sheet of tiles fixed to the complex plane, like a map, not to the screen. Each one is computed once. Sliding just moves tiles that already exist, and colour depends only on a point's own iteration count, never on what else is in view.
+
+**Why it never runs out of digits.** Floats give out after a few hundred times magnification. Past that, a worker computes *one* orbit in arbitrary precision, and the GPU iterates only each pixel's tiny *difference* from it. `codegen.js` derives a cancellation-free difference rule for every operation, so this works for whatever formula was typed, not just z² + c. Differences are stored as a float times a separate power of two, so 10⁻¹⁰⁰⁰ is as good a number as any.
+
+**Why it's fast.** Where differences are small, thousands of iterations collapse into one precomputed quadratic step. Work is cut into slices sized to the frame. Smooth areas, where the distance estimate proves nothing is hiding, are never refined.
 
 ## Tech Stack
 
-- **Frontend**: React, WebGL2, TailwindCSS
+- **Frontend**: React, WebGL2, Web Workers, TailwindCSS
 - **Backend**: Node.js, Express, MongoDB
 - **Infrastructure**: AWS EC2
 - **Build/Deploy**: Vite, PM2
@@ -61,26 +70,20 @@ cp .env.example .env
 npm run dev
 ```
 
-## Code Structure Highlights
+## Tests
 
-- `/src/components/EquationParser/`: LaTeX parsing and GLSL code generation
-- `/src/components/FractalCanvas/`: WebGL2 context and shader management
-- `/src/components/Controls/`: UI components and state management
-- `/service/`: Backend API and database integration
+```bash
+npm test          # maths, parsing, saved fractals
+npm run verify    # drives the real GPU: samples against exact arithmetic, sliding, and frames caught mid-dive
+```
 
-## Performance Optimizations
-
-- Adaptive resolution scaling based on performance metrics
-- FXAA implementation for smooth rendering
-- Framebuffer techniques for efficient updates
-- Shader code optimization for complex number operations
+`verify` needs Chrome installed.
 
 ## Future Improvements
 
 - [ ] Community page for sharing fractals
-- [ ] Float-Float rendering for high-zoom states
 - [ ] Fractal generation techniques beyond iterating on imaginary equations
 
 ## License
 
-MIT © Ammon Kunzler
+MIT © Ammon Kunzler

@@ -509,4 +509,4 @@ export function tokenize(input, variables = []) {
 
     // Return the processed tokens
     return processedTokens;
-}
+}

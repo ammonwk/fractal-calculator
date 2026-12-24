@@ -18,7 +18,8 @@ function Modal({ isOpen, onClose }) {
                 <h3>How to use it:</h3>
                 <ul>
                     <li>Type an equation in the "Fractal Equation" box. Try z^2 + c to start!</li>
-                    <li>Zoom in to anywhere that looks interesting to you and explore the fractal in more detail.</li>
+                    <li>Scroll or pinch to zoom in anywhere that looks interesting, and drag to move around. There is no bottom.</li>
+                    <li>Press ∞ on the right to dive forever without lifting a finger.</li>
                     <li>You can also adjust the color scheme, resolution, and other settings to customize your fractal.</li>
                 </ul>
                 <p>

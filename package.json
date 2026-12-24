@@ -17,7 +17,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "jest",
-    "test:watch": "jest --watch"
+    "test:watch": "jest --watch",
+    "verify": "node tools/verify.mjs"
   },
   "dependencies": {
     "autoprefixer": "^10.4.20",

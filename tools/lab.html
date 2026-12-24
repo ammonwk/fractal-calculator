@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<!-- A bare canvas for tools/verify.mjs to drive. Not part of the site. -->
+<meta charset="utf-8">
+<style>html, body { margin: 0; height: 100%; background: #000; } canvas { width: 100vw; height: 100vh; display: block; }</style>
+<canvas id="c"></canvas>
+<script type="module">
+import { Engine } from '/src/engine/engine.js';
+import { Gestures } from '/src/engine/gestures.js';
+import { readFormula } from '/src/fractal.js';
+import { tileKey } from '/src/engine/view.js';
+
+const canvas = document.getElementById('c');
+const engine = new Engine(canvas, { onError: (e) => { window.failed = String(e.stack || e); } });
+window.gestures = new Gestures(engine, canvas);
+window.engine = engine;
+
+const frame = () => new Promise((r) => requestAnimationFrame(r));
+
+window.show = async ({ tex, params = {}, julia, x = '-0.6', y = '0', zoom = 0 }) => {
+    const variables = Object.fromEntries(Object.entries(params).map(([k, value]) => [k, { value }]));
+    engine.setView(x, y, zoom);
+    engine.setFormula({ ...readFormula(tex, variables), julia: !!julia, c: julia || [0, 0], iterations: 800, cutoff: 100 });
+    await window.settled();
+    return { ...engine.info(), at: engine.view.toStrings() };
+};
+
+window.settled = async () => { for (let quiet = 0; quiet < 4;) { await frame(); if (window.failed) throw new Error(window.failed); quiet = engine.raf || engine.next ? 0 : quiet + 1; } };
+
+/** Raw values of random finished samples on screen, with their exact position as fixed-point integers. */
+window.samples = (count) => {
+    const { gl } = engine, level = engine.level(engine.L), g = engine.range(level), tiles = [], out = [], cache = new Map();
+    for (let y = g.y0; y <= g.y1; y++) for (let x = g.x0; x <= g.x1; x++) { const t = level.tiles.get(tileKey(x, y)); if (t?.slot >= 0) tiles.push(t); }
+    let seed = 7;
+    const random = (n) => { seed = (seed * 48271) % 2147483647; return seed % n; };
+    for (let i = 0; tiles.length && i < count; i++) {
+        const t = tiles[random(tiles.length)], ix = random(128), iy = random(128), k = 2 * ((iy + 1) * 130 + ix + 1);
+        if (!cache.has(t)) {
+            const s = engine.slotAt(t.slot), a = new Uint32Array(130 * 130 * 2);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, engine.valueFbo[s.layer]);
+            gl.readPixels(s.x, s.y, 130, 130, gl.RG_INTEGER, gl.UNSIGNED_INT, a);
+            cache.set(t, a);
+        }
+        const a = cache.get(t), at = (origin, tile, j) => (((origin + BigInt(tile)) * 128n + BigInt(j)) * 2n + 1n).toString();
+        out.push({ x: at(level.ox, t.x, ix), y: at(level.oy, t.y, iy), bits: level.L + 1, status: a[k] >>> 28, count: (a[k] & 0x0fffffff) + (a[k + 1] & 1023) / 1024 });
+    }
+    return out;
+};
+/**
+ * Dives straight down for a while, then redraws what was on screen along the way at leisure. Returns
+ * the share of the screen that looked wrong at each moment, comparing patches of 12 x 12 pixels.
+ */
+window.dive = async ({ x, y, speed, seconds, shots = 5, ...rest }) => {
+    await window.show({ x, y, ...rest });
+    const { width: w, height: h } = canvas, pen = new OffscreenCanvas(w, h).getContext('2d', { willReadFrequently: true }), size = 12;
+    const patches = () => {
+        pen.drawImage(canvas, 0, 0);
+        const { data } = pen.getImageData(0, 0, w, h), nx = Math.floor(w / size), ny = Math.floor(h / size), sums = new Float64Array(nx * ny * 3);
+        for (let py = 0; py < ny * size; py++) for (let px = 0; px < nx * size; px++) for (let k = 0; k < 3; k++) {
+            sums[3 * (Math.floor(py / size) * nx + Math.floor(px / size)) + k] += data[4 * (py * w + px) + k] / size ** 2;
+        }
+        return sums;
+    };
+    const seen = [], { view } = engine, start = performance.now();
+    gestures.cursor = [0, 0];
+    gestures.setDrive(speed);
+    while (seen.length < shots) {
+        await frame();
+        if (performance.now() - start > (1000 * seconds * (seen.length + 1)) / shots) seen.push({ at: { x: view.x, y: view.y, P: view.P, zoom: view.zoom }, patches: patches() });
+    }
+    gestures.setDrive(0);
+    const out = [];
+    for (const { at, patches: then } of seen) {
+        Object.assign(view, at);
+        engine.wake();
+        await window.settled();
+        engine.wake();
+        await frame();
+        const now = patches();
+        let wrong = 0;
+        for (let i = 0; i < now.length; i += 3) if ([0, 1, 2].some((k) => Math.abs(now[i + k] - then[i + k]) > 28)) wrong++;
+        out.push({ zoom: at.zoom, wrong: wrong / (now.length / 3) });
+    }
+    return out;
+};
+window.ready = true;
+</script>
