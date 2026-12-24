@@ -9,3 +9,6 @@ dbConfig.json
 dist/
 scanned_dir.txt
 scan_dir.py
+
+# made by service/generate-visitor-map.js
+service/visitor-map.html
