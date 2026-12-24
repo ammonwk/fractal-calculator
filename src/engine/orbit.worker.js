@@ -14,7 +14,7 @@ channel.port1.onmessage = () => {
             return;
         }
         const result = builder.finish();
-        const buffers = [result.orbit, result.rare, result.bla.coef, result.bla.meta, ...(result.ab ? [result.ab] : [])].map((a) => a.buffer);
+        const buffers = [result.orbit, result.rare, result.bla.coef, result.bla.square, result.bla.meta, ...(result.ab ? [result.ab] : [])].map((a) => a.buffer);
         self.postMessage({ id, result }, buffers);
     } catch (error) {
         self.postMessage({ id, error: String(error?.message || error) });

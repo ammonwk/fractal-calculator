@@ -1,7 +1,7 @@
 // Small WebGL2 helpers.
 
 export function getContext(canvas) {
-    const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false, preserveDrawingBuffer: true, powerPreference: 'high-performance' });
+    const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: 'high-performance' });
     if (!gl) throw new Error('WebGL2 is not supported in your browser.');
     return gl;
 }
@@ -10,7 +10,7 @@ const FORMATS = {
     rgba32f: ['RGBA32F', 'RGBA', 'FLOAT', 4],
     rgba32ui: ['RGBA32UI', 'RGBA_INTEGER', 'UNSIGNED_INT', 4],
     rg32ui: ['RG32UI', 'RG_INTEGER', 'UNSIGNED_INT', 2],
-    srgb8: ['SRGB8_ALPHA8', 'RGBA', 'UNSIGNED_BYTE', 4],
+    rgb10: ['RGB10_A2', 'RGBA', 'UNSIGNED_INT_2_10_10_10_REV', 4],
 };
 
 export function texture(gl, format, w, h, { layers = 0, linear = false } = {}) {

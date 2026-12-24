@@ -62,9 +62,39 @@ void main() {
   o = uvec4(1);
 }`;
 
+// The most promising sample to dive towards: a high iteration count close to `u_near`. Those crowd
+// around miniature copies of the whole set, where the richest patterns are. One pixel per tile, then
+// one pixel for the best of them: weight (16 bits) | tile (8 bits) | sample (8 bits).
+const SUMMIT_TILES = 120;
+const SUMMIT_FRAGMENT = `${HEAD}${STATUS}
+uniform usampler2DArray u_values;
+uniform ivec4 u_at[${SUMMIT_TILES}];     // x, y, layer, unused
+uniform vec2 u_place[${SUMMIT_TILES}];   // tile corner relative to where we're heading, in screen heights
+uniform float u_step, u_typical;
+layout(location = 0) out uvec4 o;
+void main() {
+  int k = int(gl_FragCoord.x);
+  uint best = 0u;
+  for (int i = 0; i < 225; i++) {
+    ivec2 q = ivec2(i % 15, i / 15) * 8 + 8;
+    uvec2 v = texelFetch(u_values, ivec3(u_at[k].xy + q, u_at[k].z), 0).xy;
+    if (v.x >> 28 != ESCAPED) continue;
+    float n = float(v.x & 0x0fffffffu), d = length(u_place[k] + vec2(q) * u_step);
+    float w = min(n / u_typical, 4.0) - 4.0 * d;
+    best = max(best, (uint(clamp((w + 9.0) * 4000.0, 1.0, 65535.0)) << 16) | (uint(k) << 8) | uint(i));
+  }
+  o = uvec4(best, 0, 0, 0);
+}`;
+const BEST_FRAGMENT = `${HEAD}
+uniform usampler2D u_stats;
+uniform int u_count;
+layout(location = 0) out uvec4 o;
+void main() { uint b = 0u; for (int i = 0; i < u_count; i++) b = max(b, texelFetch(u_stats, ivec2(i, 0), 0).x); o = uvec4(b, 0, 0, 0); }`;
+
 export class Engine {
-    constructor(canvas, { onView = () => {}, onError = () => {} } = {}) {
+    constructor(canvas, { onView = () => {}, onError = () => {}, size = null } = {}) {
         this.canvas = canvas;
+        this.size = size;                // fixed pixel size, for canvases that aren't on the page
         this.onView = onView;
         this.onError = onError;
         this.view = new View();
@@ -126,7 +156,7 @@ export class Engine {
         this.perRow = Math.floor(this.sheet / STORED);
         this.layers = small ? 3 : 5;
         this.values = texture(gl, 'rg32ui', this.sheet, this.sheet, { layers: this.layers });
-        this.colors = texture(gl, 'srgb8', this.sheet, this.sheet, { layers: this.layers, linear: true });
+        this.colors = texture(gl, 'rgb10', this.sheet, this.sheet, { layers: this.layers, linear: true });
         const each = (tex) => Array.from({ length: this.layers }, (_, layer) => framebuffer(gl, [{ tex, layer }]));
         this.valueFbo = each(this.values);
         this.colorFbo = each(this.colors);
@@ -139,13 +169,19 @@ export class Engine {
         this.statsFbo = framebuffer(gl, [{ tex: this.statsTex }]);
         this.statsQueue = [];
         this.statsReads = [];
-        this.probeFbo = framebuffer(gl, [{ tex: texture(gl, 'rgba32ui', 64, 64) }]);
+        this.summitTex = texture(gl, 'rgba32ui', SUMMIT_TILES, 1);
+        this.bestTex = texture(gl, 'rgba32ui', 1, 1);
+        this.summitFbo = framebuffer(gl, [{ tex: this.summitTex }]);
+        this.bestFbo = framebuffer(gl, [{ tex: this.bestTex }]);
+        this.probeFbo = framebuffer(gl, [{ tex: texture(gl, 'rgba32ui', 256, 256) }]);
         this.detailReads = [];
 
         this.measure = new Program(gl, QUAD_VERTEX, measureShader(false));
         this.measureLive = new Program(gl, QUAD_VERTEX, measureShader(true));
         this.shade = new Program(gl, SHADE_VERTEX, SHADE_FRAGMENT);
         this.stats = new Program(gl, QUAD_VERTEX, STATS_FRAGMENT);
+        this.summit = new Program(gl, QUAD_VERTEX, SUMMIT_FRAGMENT);
+        this.best = new Program(gl, QUAD_VERTEX, BEST_FRAGMENT);
         this.detail = new Program(gl, QUAD_VERTEX, DETAIL_FRAGMENT);
         this.probe = new Program(gl, QUAD_VERTEX, PROBE_FRAGMENT);
         this.composer = new Program(gl, COMPOSE_VERTEX, COMPOSE_FRAGMENT);
@@ -157,7 +193,7 @@ export class Engine {
 
     resize() {
         const ratio = window.devicePixelRatio || 1;
-        const w = Math.max(1, Math.round(this.canvas.clientWidth * ratio)), h = Math.max(1, Math.round(this.canvas.clientHeight * ratio));
+        const [w, h] = this.size || [this.canvas.clientWidth, this.canvas.clientHeight].map((n) => Math.max(1, Math.round(n * ratio)));
         if (w === this.view.width && h === this.view.height && this.canvas.width === w) return;
         this.canvas.width = w; this.canvas.height = h;
         this.view.width = w; this.view.height = h;
@@ -239,13 +275,13 @@ export class Engine {
         // share of it shrinks when frames arrive late and recovers after.
         if (this.chained) {
             this.interval = dt < this.interval && dt > 3 ? dt : Math.min(16.7, this.interval * 1.002);
-            if (this.moving) this.share = Math.max(0.3, Math.min(1, dt > this.interval * 1.7 ? this.share * 0.8 : this.share + 0.04));
+            if (this.moving || this.scene?.live) this.share = Math.max(0.3, Math.min(1, dt > this.interval * 1.5 ? this.share * 0.85 : this.share + 0.02));
         }
         this.chained = true;
         let busy = true;
         try { busy = this.frame(now, dt); } catch (error) { console.error(error); this.onError(error); return; }
         if (busy) this.raf = requestAnimationFrame(this.tick);
-        else this.onIdle?.();
+        else if (this.scene) this.onIdle?.();
     }
 
     frame(now, dt) {
@@ -341,8 +377,8 @@ export class Engine {
         // Every tile gets a modest iteration allowance first; those with samples still undecided come
         // back for four times as many, after everything else, so a hard spot never holds up the rest.
         if (!t.block && (t.slot < 0 || (t.unfinished && t.cap < this.cap))) {
-            t.goal = t.slot < 0 ? Math.min(this.cap, this.firstCap) : Math.min(this.cap, t.cap * 4);
-            if (t.slot >= 0) t.priority += 8 + Math.log2(t.goal / this.firstCap);
+            t.goal = Math.min(this.cap, t.slot < 0 ? this.allowance(t) : t.cap * 4);
+            if (t.slot >= 0) t.priority += 8 + Math.log2(t.goal / 600);
             this.queue.push(t);
         }
         return t;
@@ -356,8 +392,8 @@ export class Engine {
         gl.bindVertexArray(this.vao);
         gl.disable(gl.BLEND);
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.probeFbo);
-        gl.viewport(0, 0, 64, 64);
-        this.detail.use({ u_values: this.values, u_rect: [-1, -1, size / 32, size / 32] });
+        gl.viewport(0, 0, 256, 256);
+        this.detail.use({ u_values: this.values, u_rect: [-1, -1, size / 128, size / 128] });
         for (let j = 0; j < parts; j++) for (let i = 0; i < parts; i++) {
             const q = gl.createQuery();
             this.detail.set({ u_at: [s.x + 1 + i * size, s.y + 1 + j * size, s.layer] });
@@ -389,7 +425,7 @@ export class Engine {
 
     fillTiles(now, scene, L, moving) {
         const cap = this.cap = this.maxIter();
-        this.firstCap = Math.max(600, Math.round(3 * (scene.typical || 0)));
+        this.above = [...this.levels.values()].sort((a, b) => b.L - a.L);
         this.queue = [];
         const { focus } = this;
         this.held = false;
@@ -417,6 +453,7 @@ export class Engine {
             for (let y = fy - 4; y <= fy + 4; y++) for (let x = fx - 5; x <= fx + 5; x++) this.want(next, x, y, 6 + Math.hypot(x - fx, y - fy) / 10, fine);
         }
         this.cancelBlocks((t) => t.wanted !== this.frameId);
+        if (this.frameId % 64 === 0) this.tiles.forEach((t) => { if (t.slot < 0 && !t.block && t.wanted < this.frameId - 60) this.drop(t); });
         this.queue.sort((a, b) => a.priority - b.priority);
 
         if (!this.isDirect(L, scene)) this.references.ensure(scene, this.view, cap);
@@ -448,22 +485,36 @@ export class Engine {
         return blocked;
     }
 
-    // Average steps a tile's samples will take, judging by the tile itself or the rougher ones above it.
-    expect(t, steps) {
-        let from = t.hard === undefined ? null : t;
-        if (!from) for (const l of this.above) {
+    /** The nearest rougher tile above this one whose statistics are known. */
+    hint(t) {
+        if (t.hint && t.hint.slot >= 0 && t.hint.mean !== undefined && t.hintFrame === this.statsFrame) return t.hint;
+        t.hint = null;
+        t.hintFrame = this.statsFrame;
+        for (const l of this.above) {
             if (l.L >= t.level.L) continue;
             const at = l.parentOf(t.level, t.x, t.y), p = l.tiles.get(tileKey(at.x, at.y));
-            if (p?.mean !== undefined) { from = p; break; }
+            if (p?.mean !== undefined && p.slot >= 0) { t.hint = p; break; }
         }
+        return t.hint;
+    }
+
+    /** How many iterations to allow a tile's samples at first. */
+    allowance(t) {
+        const p = this.hint(t);
+        if (!p) return Math.max(600, 3 * (this.scene.typical || 0)) | 0;
+        return Math.max(600, 4 * p.mean, p.hard > 0.08 ? 2.5 * p.cap : 0) | 0;
+    }
+
+    // Average steps a tile's samples will take, judging by the tile itself or the rougher ones above it.
+    expect(t, steps) {
+        const own = t.hard !== undefined, from = own ? t : this.hint(t);
         if (!from) return steps;
         const hard = Math.min(1, from.hard * 1.3 + 0.03);
-        return from === t ? steps * hard : Math.min(steps, from.mean * 1.3 + 30) * (1 - hard) + steps * hard;
+        return own ? steps * hard : Math.min(steps, from.mean * 1.3 + 30) * (1 - hard) + steps * hard;
     }
 
     // Spend this frame's share of GPU time on tiles, recycling blocks as they finish.
     work(now, scene, moving) {
-        this.above = [...this.levels.values()].sort((a, b) => b.L - a.L);
         if (this.queries.length >= 3) return true;           // the GPU is behind; let it catch up
         // nothing to keep smooth while the picture holds still, so work in bigger slices
         const budget = moving ? this.interval * 0.5 * this.share : 26;
@@ -585,6 +636,8 @@ export class Engine {
             if (!running && b.tile) this.complete(b, now);
         }
         this.readDetail();
+        this.readLiveDetail();
+        this.readSummit();
         this.readStats();
     }
 
@@ -639,6 +692,7 @@ export class Engine {
             const { tiles, bits, first, scene } = this.statsReads[0];
             if (!gl.getQueryParameter(bits[bits.length - 1], gl.QUERY_RESULT_AVAILABLE)) break;
             this.statsReads.shift();
+            this.statsFrame = this.frameId;
             let at = 0;
             tiles.forEach((t, i) => {
                 let v = 0;
@@ -692,7 +746,7 @@ export class Engine {
     liveTarget() {
         if (this.live) return this.live;
         const { gl } = this, { width: w, height: h } = this.view;
-        const raw = texture(gl, 'rg32ui', w, h), value = texture(gl, 'rg32ui', w, h, { layers: 1 }), color = texture(gl, 'srgb8', w, h, { layers: 1, linear: true });
+        const raw = texture(gl, 'rg32ui', w, h), value = texture(gl, 'rg32ui', w, h, { layers: 1 }), color = texture(gl, 'rgb10', w, h, { layers: 1, linear: true });
         const fbos = [framebuffer(gl, [{ tex: raw }]), framebuffer(gl, [{ tex: value, layer: 0 }]), framebuffer(gl, [{ tex: color, layer: 0 }])];
         this.live = { raw, value, color, fbos, w, h, scale: 0.75, view: null, dispose: () => { [raw, value, color].forEach((t) => gl.deleteTexture(t.tex)); fbos.forEach((f) => gl.deleteFramebuffer(f)); } };
         return this.live;
@@ -705,8 +759,9 @@ export class Engine {
         const cap = Math.min(this.maxIter(), 20000);
         // resolution follows how long the last frames took
         const want = Math.sqrt(Math.min(1, (this.rates.live * this.interval * 0.7 * this.share * 1000) / (view.width * view.height)));
-        live.scale += (Math.max(0.2, Math.min(1, want)) - live.scale) * 0.2;
-        const q = live.scale > 0.93 ? 1 : live.scale, w = Math.max(2, Math.round(view.width * q)), h = Math.max(2, Math.round(view.height * q));
+        live.scale += (Math.max(0.25, Math.min(1, want)) - live.scale) * 0.15;
+        // in steps, so the picture doesn't breathe
+        const q = live.scale > 0.94 ? 1 : Math.ceil(live.scale * 8) / 8, w = Math.max(2, Math.round(view.width * q)), h = Math.max(2, Math.round(view.height * q));
         const density = view.density + Math.log2(q), direct = this.isDirect(Math.ceil(density), scene);
         const p = this.program(scene, direct ? 'direct' : 'delta', true);
         if (!p.ready()) return true;
@@ -733,8 +788,130 @@ export class Engine {
         this.measureLive.use({ u_raw: live.raw, u_from: [0, 0], u_to: [0, 0], u_size: [w, h], u_rect: area(live.w, live.h) });
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         this.endTimer(time);
-        Object.assign(live, { key, view: view.copy(), density, uw: w, uh: h, shadeKey: null });
+        if (this.frameId % 6 === 0) this.askLiveDetail(live, w, h, density);
+        Object.assign(live, { key, view: view.copy(), density, uw: w, uh: h, shadeKey: null, frozen: false });
         return true;
+    }
+
+    // The live path has no tiles to know where detail is, so ask about patches of its picture directly.
+    askLiveDetail(live, w, h, density) {
+        const { gl } = this;
+        if (this.livePatches?.bits || !this.detail.ready()) return;
+        const size = Math.min(128, Math.max(16, Math.ceil(h / 14))), nx = Math.floor((w - 1) / size), ny = Math.floor((h - 1) / size), bits = [];
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.probeFbo);
+        gl.viewport(0, 0, 256, 256);
+        this.detail.use({ u_values: live.value, u_rect: [-1, -1, size / 128, size / 128] });
+        for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+            const q = gl.createQuery();
+            this.detail.set({ u_at: [i * size, j * size, 0] });
+            gl.beginQuery(gl.ANY_SAMPLES_PASSED, q);
+            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+            gl.endQuery(gl.ANY_SAMPLES_PASSED);
+            bits.push(q);
+        }
+        this.livePatches = { bits, nx, size, w, h, density, view: this.view.copy(), ready: this.livePatches?.ready };
+    }
+
+    readLiveDetail() {
+        const { gl } = this, p = this.livePatches;
+        if (!p?.bits || !gl.getQueryParameter(p.bits[p.bits.length - 1], gl.QUERY_RESULT_AVAILABLE)) return;
+        const rough = p.bits.map((q) => { const r = !!gl.getQueryParameter(q, gl.QUERY_RESULT); gl.deleteQuery(q); return r; });
+        this.livePatches = { ready: { ...p, bits: null, rough } };
+    }
+
+    /**
+     * Which patches of the screen hold detail: a Map of {x, y, rough}, in pixels from the centre with y
+     * down, keyed so that neighbours are 65536 (across) and 1 (down) apart. Null while unknown.
+     */
+    detailMap() {
+        const map = new Map();
+        if (this.scene?.live) {
+            const p = this.livePatches?.ready;
+            if (!p) return null;
+            const { view } = this, k = 2 ** (view.density - p.density), P = Math.max(view.P, p.view.P), up = (v, from) => v << BigInt(P - from);
+            const dx = toDouble(up(p.view.x, p.view.P) - up(view.x, view.P), P, view.density), dy = toDouble(up(p.view.y, p.view.P) - up(view.y, view.P), P, view.density);
+            p.rough.forEach((rough, n) => {
+                const i = n % p.nx, j = Math.floor(n / p.nx);
+                map.set((i + 1) * 65536 + j + 1, { x: ((i + 0.5) * p.size - p.w / 2) * k + dx, y: -(((j + 0.5) * p.size - p.h / 2) * k + dy), rough });
+            });
+            return map;
+        }
+        for (const L of [this.L - 1, this.L - 2, this.L - 3]) {
+            const level = this.levels.get(L);
+            if (!level) continue;
+            const g = this.range(level);
+            for (let y = g.y0; y <= g.y1; y++) for (let x = g.x0; x <= g.x1; x++) {
+                const t = level.tiles.get(tileKey(x, y)), n = t?.smooth?.parts || (t?.skip ? 2 : 0);
+                for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+                    const px = (x * TILE + ((i + 0.5) * TILE) / n - g.cx) / g.r, py = -(y * TILE + ((j + 0.5) * TILE) / n - g.cy) / g.r;
+                    map.set(((x - g.x0) * n + i + 1) * 65536 + (y - g.y0) * n + j + 1, { x: px, y: py, rough: !t.skip && !t.smooth.map[j * n + i] });
+                }
+            }
+            if (map.size > 12) return map;
+            map.clear();
+        }
+        return null;
+    }
+
+    /**
+     * Look for somewhere worth diving to near `near` (pixels from the centre, y down). The answer
+     * arrives a few frames later in `this.found` as {view, x, y}, positioned in that earlier view.
+     */
+    seek(near) {
+        const { gl, view, scene } = this;
+        if (this.seeking || !scene || scene.live || !this.summit.ready() || !this.best.ready() || !this.probe.ready()) return;
+        const level = this.levels.get(this.L - 1);
+        if (!level) return;
+        const g = this.range(level), tiles = [];
+        for (let y = g.y0; y <= g.y1; y++) for (let x = g.x0; x <= g.x1; x++) {
+            const t = level.tiles.get(tileKey(x, y));
+            if (t && t.slot >= 0) tiles.push({ t, x: (x * TILE - g.cx) / g.r - near[0], y: (y * TILE - g.cy) / g.r + near[1] });
+        }
+        if (tiles.length < 4) return;
+        const middle = TILE / 2 / g.r;
+        tiles.sort((a, b) => Math.hypot(a.x + middle, a.y + middle) - Math.hypot(b.x + middle, b.y + middle)).splice(SUMMIT_TILES);
+        const at = new Int32Array(4 * SUMMIT_TILES), place = new Float32Array(2 * SUMMIT_TILES);
+        tiles.forEach(({ t, x, y }, i) => { const s = this.slotAt(t.slot); at.set([s.x + 1, s.y + 1, s.layer, 0], 4 * i); place.set([x / view.height, y / view.height], 2 * i); });
+        gl.bindVertexArray(this.vao);
+        gl.disable(gl.BLEND);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.summitFbo);
+        gl.viewport(0, 0, SUMMIT_TILES, 1);
+        this.summit.use({ u_values: this.values, u_at: at, u_place: place, u_step: 1 / g.r / view.height, u_typical: Math.max(1, scene.typical || 1), u_rect: [-1, -1, (2 * tiles.length) / SUMMIT_TILES, 2] });
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.bestFbo);
+        gl.viewport(0, 0, 1, 1);
+        this.best.use({ u_stats: this.summitTex, u_count: tiles.length, u_rect: [-1, -1, 2, 2] });
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.probeFbo);
+        this.probe.use({ u_stats: this.bestTex, u_index: 0, u_rect: [-1, -1, 2, 2] });
+        const bits = Array.from({ length: 16 }, (_, k) => {
+            const q = gl.createQuery();
+            this.probe.set({ u_bit: k });
+            gl.beginQuery(gl.ANY_SAMPLES_PASSED, q);
+            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+            gl.endQuery(gl.ANY_SAMPLES_PASSED);
+            return q;
+        });
+        this.seeking = { bits, tiles, near, r: g.r, view: view.copy() };
+    }
+
+    readSummit() {
+        const { gl } = this, s = this.seeking;
+        if (!s || !gl.getQueryParameter(s.bits[15], gl.QUERY_RESULT_AVAILABLE)) return;
+        this.seeking = null;
+        let v = 0;
+        s.bits.forEach((q, k) => { if (gl.getQueryParameter(q, gl.QUERY_RESULT)) v |= 1 << k; gl.deleteQuery(q); });
+        const tile = s.tiles[v >> 8], i = v & 255;
+        if (tile) this.found = { view: s.view, x: tile.x + s.near[0] + ((i % 15) * 8 + 8) / s.r, y: -(tile.y - s.near[1] + (Math.floor(i / 15) * 8 + 8) / s.r) };
+    }
+
+    /** Where a point given in pixels of an earlier view is now, in pixels from the centre, y down. */
+    carry({ view: then, x, y }) {
+        const { view } = this, P = Math.max(view.P, then.P), up = (v, from) => v << BigInt(P - from), k = 2 ** Math.min(60, view.density - then.density);
+        return [
+            x * k + toDouble(up(then.x, then.P) - up(view.x, view.P), P, view.density),
+            y * k - toDouble(up(then.y, then.P) - up(view.y, view.P), P, view.density),
+        ];
     }
 
     // Keep what's on screen as a backdrop.
@@ -769,7 +946,7 @@ export class Engine {
         // shading works in screen pixels, so it follows the zoom in steps too small to see
         const palette = `${this.scheme}|${this.relief}|${Math.round(view.density * 12)}`;
         const quads = [], used = new Set();
-        let covered = true, still = !animated;
+        let covered = true, still = !animated, blur = 0, cells = 0;
         const { live } = this;
         const add = (x0, y0, x1, y1, u, v, size, layer, alpha, r) => quads.push(x0, y0, x1, y1, u / this.sheet, v / this.sheet, size / this.sheet, layer, alpha, r);
 
@@ -783,6 +960,13 @@ export class Engine {
             for (let y = g.y0; y <= g.y1; y++) for (let x = g.x0; x <= g.x1; x++) {
                 const x0 = X(x), x1 = X(x + 1), y0 = Y(y), y1 = Y(y + 1);
                 const t = level.tiles.get(tileKey(x, y)), ready = t && t.slot >= 0, a = ready ? alphaOf(t) : 0;
+                cells++;
+                const solid = (q) => q && q.slot >= 0 && (q.hard ?? 0) < 0.25;
+                if (!solid(t)) {
+                    let up = 7;
+                    for (const l of above) { const at = l.parentOf(level, x, y); if (solid(l.tiles.get(tileKey(at.x, at.y)))) { up = Math.min(7, Math.log2(at.n)); break; } }
+                    blur += Math.max(0, up - Math.log2(Math.max(1, g.r)));
+                }
                 if (a < 1 || t.unfinished || t.block || t.slot < 0) {
                     // from the roughest ancestor needed down to the finest one available
                     const stack = [];
@@ -794,6 +978,7 @@ export class Engine {
                         if (pa >= 1 && !p.unfinished && !p.block) break;
                     }
                     if (!stack.length || stack[stack.length - 1][2] < 1) covered = false;
+
                     for (const [p, at, pa] of stack.reverse()) {
                         const s = use(p), size = TILE / at.n;
                         add(x0, y0, x1, y1, s.x + 1 + at.fx * size, s.y + 1 + at.fy * size, size, s.layer, pa, g.r / at.n);
@@ -807,15 +992,19 @@ export class Engine {
                 }
                 if (ready) { const s = use(t); add(x0, y0, x1, y1, s.x + 1, s.y + 1, TILE, s.layer, a, g.r); }
             }
+            // how many octaves too coarse the picture is on average; continuous zooms pace themselves by it
+            this.blur = cells ? blur / cells : 0;
             if (this.shaded !== palette) { this.tiles.forEach((t) => { t.stale = true; }); this.shaded = palette; }
         }
 
         // colour whatever changed
         const byLayer = new Map();
-        for (const t of used) if (animated || t.stale) {
+        const settled = this.cap === this.shadedCap;
+        this.shadedCap = this.cap;
+        for (const t of used) if (animated || t.stale || (!settled && t.unfinished)) {
             const s = this.slotAt(t.slot);
             if (!byLayer.has(s.layer)) byLayer.set(s.layer, []);
-            byLayer.get(s.layer).push([s.x, s.y, STORED, STORED, 2 ** (t.level.L - view.density)]);
+            byLayer.get(s.layer).push([s.x, s.y, STORED, STORED, 2 ** (t.level.L - view.density), t.cap < this.cap ? 1 : 0]);
             t.stale = false;
         }
         for (const [layer, rects] of byLayer) this.shadeRects(this.values, this.colorFbo[layer], layer, this.sheet, this.sheet, rects, scene, now);
@@ -846,6 +1035,12 @@ export class Engine {
             gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, quads.length / 10);
         }
         return still && (scene.live || covered);
+    }
+
+    /** The picture as a PNG blob. */
+    capture() {
+        this.compose(performance.now(), this.scene, this.L);
+        return new Promise((resolve) => this.canvas.toBlob(resolve, 'image/png'));
     }
 
     info() {

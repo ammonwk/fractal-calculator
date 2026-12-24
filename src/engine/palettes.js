@@ -10,17 +10,17 @@ export const ANIMATED = new Set(['Twinkling Stars', 'Psychedelics', 'Fire and Em
 
 export const SHADE_VERTEX = `${HEAD}
 layout(location = 0) in vec4 a_rect;   // x, y, w, h in texels, the same in source and target
-layout(location = 1) in vec4 a_scale;  // x: samples per screen pixel
+layout(location = 1) in vec4 a_scale;  // samples per screen pixel; whether undecided samples may still change
 uniform vec2 u_size;
-flat out float v_scale;
+flat out float v_scale; flat out float v_open;
 const vec2 P[4] = vec2[4](vec2(0, 0), vec2(1, 0), vec2(0, 1), vec2(1, 1));
-void main() { v_scale = a_scale.x; gl_Position = vec4((a_rect.xy + P[gl_VertexID] * a_rect.zw) / u_size * 2.0 - 1.0, 0.0, 1.0); }`;
+void main() { v_scale = a_scale.x; v_open = a_scale.y; gl_Position = vec4((a_rect.xy + P[gl_VertexID] * a_rect.zw) / u_size * 2.0 - 1.0, 0.0, 1.0); }`;
 
 export const SHADE_FRAGMENT = `${HEAD}${STATUS}
 uniform usampler2DArray u_values;
 uniform int u_layer, u_scheme;
 uniform float u_time, u_shift, u_relief;
-flat in float v_scale;
+flat in float v_scale; flat in float v_open;
 layout(location = 0) out vec4 o_color;
 const float TAU = 6.283185307;
 
@@ -60,7 +60,8 @@ vec3 scheme(float x) {
 void main() {
   uvec2 v = texelFetch(u_values, ivec3(ivec2(gl_FragCoord.xy), u_layer), 0).xy;
   uint status = v.x >> 28;
-  if (status == RUN || status == STUCK) { o_color = vec4(0.0); return; }
+  // Not known yet: leave it clear, so the rougher picture underneath shows instead of a wrong answer.
+  if (status == RUN || status == STUCK || (status == CAPPED && v_open > 0.5)) { o_color = vec4(0.0); return; }
   if (status != ESCAPED) { o_color = vec4(0.0, 0.0, 0.0, 1.0); return; }
   float nu = float(v.x & 0x0fffffffu) + float(v.y & 1023u) / 1024.0 - u_shift;
   float x = nu < 120.0 ? nu : 120.0 * (1.0 + log(nu / 120.0));
@@ -78,5 +79,5 @@ void main() {
     c *= 1.0 + 0.5 * tilt * light;
     c += 0.06 * tilt * pow(max(light, 0.0), 8.0);
   }
-  o_color = vec4(c, 1.0);
+  o_color = vec4(sqrt(clamp(c, 0.0, 1.0)), 1.0);     // square root of linear light spends the 10 bits where eyes notice
 }`;

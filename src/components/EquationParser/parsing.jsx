@@ -1,3 +1,5 @@
+const FUNCTIONS = new Set(['sin', 'cos', 'tan', 'exp', 'log', 'ln', 'sinh', 'cosh', 'tanh', 'sec', 'csc', 'cot', 'arcsin', 'arccos', 'arctan', 'conj', 're', 'im', 'sqrt']);
+
 export function parse(tokens) {
     let index = 0;
 
@@ -62,7 +64,7 @@ export function parse(tokens) {
         } else if (token === '\\sqrt') {
             const argument = parseFactor();
             return { type: 'sqrt', argument };
-        } else if (/(sin|cos|tan|exp|log|sqrt)/.test(token)) {
+        } else if (FUNCTIONS.has(token.replace('\\', ''))) {
             const functionName = token.replace('\\', '');
             const argument = parseFactor();
             return { type: 'function', name: functionName, argument };
@@ -90,5 +92,9 @@ export function parse(tokens) {
         }
     }
 
-    return parseExpression();
+    const tree = parseExpression();
+    if (index < tokens.length) {
+        throw new Error(`Error: It appears you have some invalid syntax in your equation, near "${tokens[index]}".`);
+    }
+    return tree;
 }

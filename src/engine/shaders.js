@@ -134,7 +134,8 @@ export function deltaShader(program, live) {
     const hoistedNames = [...direct.hoisted.matchAll(/^\s*vec2 (t\d+)/gm)].map((h) => h[1]), hoisted = direct.hoisted.replace(/vec2 (t\d+ =)/g, '$1');
     const general = !program.simple;       // z^n + c needs no fallback: its difference rule is exact at any size
     return `${HEAD}${STATUS}${GLSL_MATH}${d.math}${SMOOTH}${IO(live)}${COMMON}
-uniform sampler2D u_orbit, u_ab, u_rare, u_coef, u_meta;
+uniform sampler2D u_orbit, u_ab, u_rare;
+uniform sampler2D u_coef, u_square, u_meta;     // jumps: (A, B), D, and (exponents of A and B, radius, exponent of D)
 uniform int u_scale;      // positions are in units of 2^u_scale
 uniform vec2 u_c;         // the reference's c
 uniform ivec3 u_from0, u_fromZ;   // start, end, loop of the orbit from 0 and of the pixel's own orbit
@@ -199,7 +200,7 @@ void main() {
     if (n >= u_maxIter) { status = CAPPED; break; }
     float size = max(0.5*log2(dot(w, w)) + float(E), -1e29);
     if (o.w > size && u_top > 0) {
-      // jump: the difference is still small enough for the precomputed linear map
+      // jump: the difference is still small enough for the precomputed polynomial
       int k = ${FIRST_LEVEL}, j = (m - 1) >> k, idx = u_off[k] + j;
       vec4 M = at(u_meta, idx);
       while (k < u_top && (j & 1) == 0) {
@@ -209,8 +210,9 @@ void main() {
         k++; j >>= 1; idx = up; M = M2;
       }
       vec4 K = at(u_coef, idx);
-      int e1 = int(M.x) + E, e2 = int(M.y) + u_scale, e = max(e1, e2);
-      w = cmul(K.xy, w) * p2(e1 - e)${j ? '' : ' + cmul(K.zw, pos) * p2(e2 - e)'};
+      vec2 D = at(u_square, idx).xy;
+      int e1 = int(M.x) + E, e2 = int(M.y) + u_scale, e3 = int(M.w) + 2 * E, e = max(max(e1, e2), e3);
+      w = cmul(K.xy, w) * p2(e1 - e) + cmul(D, csqr(w)) * p2(e3 - e)${j ? '' : ' + cmul(K.zw, pos) * p2(e2 - e)'};
       E = e; m += 1 << k; n += 1 << k;
       normalize_w(); rescale();
       last = z;
@@ -372,23 +374,24 @@ void main() {
 export const COMPOSE_FRAGMENT = `${HEAD}
 in vec3 v_uv; flat in vec2 v_look;
 uniform sampler2DArray u_color;
-uniform bool u_screen;     // the screen wants sRGB values; our own textures convert by themselves
+uniform bool u_screen;     // false when drawing into another texture of ours
 out vec4 o_color;
+// tiles hold the square root of linear light
+vec4 tap(vec2 d) { vec4 c = textureLod(u_color, v_uv + vec3(d, 0), 0.0); return vec4(c.rgb * c.rgb, c.a); }
 void main() {
   float r = v_look.y;
   vec4 c;
-  if (r <= 1.02) c = textureLod(u_color, v_uv, 0.0);
+  if (r <= 1.02) c = tap(vec2(0));
   else {
     vec2 h = min(0.25 * r, 0.5) / vec2(textureSize(u_color, 0).xy);
-    c = 0.25 * (textureLod(u_color, v_uv + vec3(-h, 0), 0.0) + textureLod(u_color, v_uv + vec3(h.x, -h.y, 0), 0.0)
-              + textureLod(u_color, v_uv + vec3(-h.x, h.y, 0), 0.0) + textureLod(u_color, v_uv + vec3(h, 0), 0.0));
+    c = 0.25 * (tap(-h) + tap(vec2(h.x, -h.y)) + tap(vec2(-h.x, h.y)) + tap(h));
   }
   vec3 v = c.rgb / max(c.a, 1e-3);      // samples that aren't known yet are transparent
   if (u_screen) {
     v = mix(12.92 * v, 1.055 * pow(max(v, vec3(1e-6)), vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), v));
     // a hair of fixed noise hides the steps between 8-bit shades in very gradual gradients
     v += (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
-  }
+  } else v = sqrt(v);
   o_color = vec4(v, c.a * v_look.x);
 }`;
 

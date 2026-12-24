@@ -1,11 +1,11 @@
 // Builds everything the GPU needs to draw a neighbourhood of one point at any depth: the exact orbit
-// of that point (rounded to floats), the formula's derivatives along it, and a table of "bilinear
-// approximations" that lets nearby pixels jump many iterations at once.
+// of that point (rounded to floats), the formula's derivatives along it, and a table of polynomial
+// approximations, dz' = A dz + D dz^2 + B dc, that let nearby pixels jump many iterations at once.
 import { BigContext, Escaped, bigDerivative, bigEvaluator, toFloatExp, toNumber } from './bigfixed.js';
 import { jet } from './jets.js';
 
 export const FIRST_LEVEL = 2;            // smallest jump in the table is 2^FIRST_LEVEL iterations
-const LOG2_EPS = -19;                    // relative error allowed per jump
+const LOG2_EPS = -22;                    // relative error allowed per jump
 const NEVER = -1e30;                     // radius of a jump that is never allowed
 const NO_EXPONENT = -1e7;                // exponent of an exact zero
 
@@ -75,7 +75,7 @@ export class OrbitBuilder {
         const total = this.length;
         const orbit = new Float32Array(4 * total), ab = program.simple || !program.analytic ? null : new Float32Array(4 * total);
         const rare = [];
-        const level = { am: new Float64Array(2 * total), ae: new Float64Array(total), bm: new Float64Array(2 * total), be: new Float64Array(total), r: new Float64Array(total).fill(NEVER) };
+        const level = { am: new Float64Array(2 * total), ae: new Float64Array(total), bm: new Float64Array(2 * total), be: new Float64Array(total), dm: new Float64Array(2 * total), de: new Float64Array(total), r: new Float64Array(total).fill(NEVER) };
         const table = program.analytic;
         let base = 0;
         const info = [];
@@ -91,7 +91,8 @@ export class OrbitBuilder {
                 const { a, ae, b, be } = d;
                 level.am[2 * m] = a[0]; level.am[2 * m + 1] = a[1]; level.ae[m] = ae;
                 level.bm[2 * m] = b[0]; level.bm[2 * m + 1] = b[1]; level.be[m] = be;
-                level.r[m] = d.r;
+                level.dm[2 * m] = d.d[0]; level.dm[2 * m + 1] = d.d[1];
+                level.r[m] = Math.min(d.r, lg([x, y]) - 2);      // beyond this a pixel might pass closer to 0 than to the reference
                 if (ab) { ab[4 * m] = a[0] * 2 ** ae; ab[4 * m + 1] = a[1] * 2 ** ae; ab[4 * m + 2] = b[0] * 2 ** be; ab[4 * m + 3] = b[1] * 2 ** be; }
                 const la = lg(a) + ae, lb = lg(b) + be;
                 // at index 0 the derivative is exactly 0, which only matters once differences outgrow a float's range
@@ -104,7 +105,7 @@ export class OrbitBuilder {
             info.push({ start: base, end: base + last, loop: p.loop < 0 ? -1 : base + p.loop, escaped: p.escaped });
             base += n;
         }
-        const bla = table ? buildTable(level, total, log2dc) : { coef: new Float32Array(4), meta: new Float32Array(4), offsets: [], top: 0 };
+        const bla = table ? buildTable(level, total, log2dc) : emptyTable();
         if (bla.first) for (let j = 0; j < bla.first.length; j++) orbit[4 * (1 + (j << FIRST_LEVEL)) + 3] = bla.first[j];
         delete bla.first;
         return { orbit, ab, rare: new Float32Array(rare.length ? rare : 12), bla, parts: info, total };
@@ -133,9 +134,11 @@ export class OrbitBuilder {
             let px = 1, py = 0;
             for (let i = 1; i < n; i++) { const t = px * x - py * y; py = px * y + py * x; px = t; }
             const a = [kn[0] * px - kn[1] * py, kn[0] * py + kn[1] * px];
-            // eps |f_z| / |f_zz / 2| = eps 2 |z| / (n - 1)
-            const r = ccOk ? LOG2_EPS + 1 + Math.log2(Math.hypot(x, y) / (n - 1)) : -Infinity;
-            return { a, ae: 0, b, be: 0, r };
+            // f_zz / 2 = f_z (n - 1) / 2z, and the cubic term stays below eps while |dz| < |z| sqrt(6 eps / (n-1)(n-2))
+            const m2 = x * x + y * y, k = (n - 1) / 2 / m2;
+            const d = n === 2 ? [kn[0] / 2, kn[1] / 2] : m2 > 0 ? [(a[0] * x + a[1] * y) * k, (a[1] * x - a[0] * y) * k] : [0, 0];
+            const r = !ccOk ? -Infinity : n === 2 ? 0 : 0.5 * (LOG2_EPS + Math.log2((6 * m2) / ((n - 1) * (n - 2))));
+            return { a, ae: 0, b, be: 0, d, r };
         };
     }
 
@@ -154,12 +157,11 @@ export class OrbitBuilder {
         }
         // z^1.2 and the like have no derivative at 0; the shader treats that point as a special case
         const bad = !a.every(Number.isFinite) || !b.every(Number.isFinite);
-        if (bad) return { a: a.every(Number.isFinite) ? a : [0, 0], ae, b: b.every(Number.isFinite) ? b : [0, 0], be, r: -Infinity };
+        if (bad) return { a: a.every(Number.isFinite) ? a : [0, 0], ae, b: b.every(Number.isFinite) ? b : [0, 0], be, d: [0, 0], r: -Infinity };
         const la = lg(a) + ae, lb = lg(b);
         const ok = lg(j.zc) + log2dc < LOG2_EPS + la && lg(j.cc) - 1 + log2dc < LOG2_EPS + lb;
-        const curve = lg(j.zz) - 1;
-        const r = ok && !Number.isNaN(curve) ? Math.min(LOG2_EPS + la - curve, -4) : -Infinity;
-        return { a, ae, b, be, r };
+        const r = ok ? Math.min(0.5 * (LOG2_EPS + la - lg(j.zzz) + Math.log2(6)), -3) : -Infinity;
+        return { a, ae, b, be, d: [j.zz[0] / 2, j.zz[1] / 2], r: Number.isNaN(r) ? -Infinity : r };
     }
 
     // Exact orbit values aren't kept (they would be huge); the few that are needed again get recomputed.
@@ -173,17 +175,19 @@ export class OrbitBuilder {
 
 const ZERO_FE = { m: [0, 0], e: -Infinity };
 
+const emptyTable = () => ({ coef: new Float32Array(4), square: new Float32Array(4), meta: new Float32Array(4), offsets: [], top: 0 });
+
 // Merge neighbouring steps pairwise: level k holds jumps of 2^k iterations starting at 1 + j 2^k.
 function buildTable(l0, total, log2dc) {
     let count = total - 1;                   // steps starting at index 1..total-1
     let cur = {
         n: count,
-        am: l0.am.subarray(2), ae: l0.ae.subarray(1), bm: l0.bm.subarray(2), be: l0.be.subarray(1), r: l0.r.subarray(1),
+        am: l0.am.subarray(2), ae: l0.ae.subarray(1), bm: l0.bm.subarray(2), be: l0.be.subarray(1), dm: l0.dm.subarray(2), de: l0.de.subarray(1), r: l0.r.subarray(1),
     };
     const levels = [cur];
     while (cur.n >= 2) {
         const n = cur.n >> 1;
-        const next = { n, am: new Float64Array(2 * n), ae: new Float64Array(n), bm: new Float64Array(2 * n), be: new Float64Array(n), r: new Float64Array(n) };
+        const next = { n, am: new Float64Array(2 * n), ae: new Float64Array(n), bm: new Float64Array(2 * n), be: new Float64Array(n), dm: new Float64Array(2 * n), de: new Float64Array(n), r: new Float64Array(n) };
         let any = false;
         for (let j = 0; j < n; j++) {
             const x = 2 * j, y = x + 1;
@@ -191,11 +195,25 @@ function buildTable(l0, total, log2dc) {
             if (!(rx > NEVER) || !(ry > NEVER)) { next.r[j] = NEVER; continue; }
             const ax = cur.am[2 * x], ay = cur.am[2 * x + 1], bx = cur.bm[2 * x], by = cur.bm[2 * x + 1];
             const cx = cur.am[2 * y], cy = cur.am[2 * y + 1];
-            const lax = Math.log2(Math.hypot(ax, ay)) + cur.ae[x];
+            const lax = Math.log2(Math.hypot(ax, ay)) + cur.ae[x], lay = Math.log2(Math.hypot(cx, cy)) + cur.ae[y];
             const lbx = Math.log2(Math.hypot(bx, by)) + cur.be[x];
+            const ux = cur.dm[2 * x], uy = cur.dm[2 * x + 1], vx = cur.dm[2 * y], vy = cur.dm[2 * y + 1];
+            const ldx = Math.log2(Math.hypot(ux, uy)) + cur.de[x], ldy = Math.log2(Math.hypot(vx, vy)) + cur.de[y];
+            // Dropped terms must stay below eps: 2 Dy Bx dc dz always, and 2 Dy Ax Dx dz^3 within the radius.
             const drop = lbx + log2dc - ry;
-            const r = drop >= 0 ? -Infinity : Math.min(rx, ry + Math.log2(1 - 2 ** drop) - lax);
+            let r = drop >= 0 || 1 + ldy + lbx + log2dc - lay > LOG2_EPS ? -Infinity
+                : Math.min(rx, ry + Math.log2(1 - 2 ** drop) - lax - 0.33, lax - ldx - 2, 0.5 * (LOG2_EPS + lay - 1 - ldy - ldx));
             if (!(r > NEVER)) { next.r[j] = NEVER; continue; }
+            // D = Ay Dx + Dy Ax^2
+            {
+                const sr = ax * ax - ay * ay, si = 2 * ax * ay;
+                let dr = cx * ux - cy * uy, di = cx * uy + cy * ux;
+                const er = vx * sr - vy * si, ei = vx * si + vy * sr;
+                const e1 = cur.ae[y] + cur.de[x], e2 = cur.de[y] + 2 * cur.ae[x], E = Math.max(e1, e2);
+                dr = dr * 2 ** (e1 - E) + er * 2 ** (e2 - E); di = di * 2 ** (e1 - E) + ei * 2 ** (e2 - E);
+                const q = Math.floor(Math.log2(Math.max(Math.abs(dr), Math.abs(di)))) + 1;
+                if (Number.isFinite(q)) { next.dm[2 * j] = dr * 2 ** -q; next.dm[2 * j + 1] = di * 2 ** -q; next.de[j] = E + q; } else next.de[j] = E;
+            }
             // A = Ay Ax,  B = Ay Bx + By
             let mr = cx * ax - cy * ay, mi = cx * ay + cy * ax, e = cur.ae[x] + cur.ae[y];
             let s = Math.floor(Math.log2(Math.max(Math.abs(mr), Math.abs(mi)))) + 1;
@@ -215,18 +233,20 @@ function buildTable(l0, total, log2dc) {
         cur = next;
     }
     const top = levels.length - 1;
-    if (top < FIRST_LEVEL) return { coef: new Float32Array(4), meta: new Float32Array(4), offsets: [], top: 0 };
+    if (top < FIRST_LEVEL) return emptyTable();
     let size = 0;
     const offsets = new Array(FIRST_LEVEL).fill(0);
     // one unusable entry after each level, so looking past its end finds nothing
     for (let k = FIRST_LEVEL; k <= top; k++) { offsets.push(size); size += levels[k].n + 1; }
-    const coef = new Float32Array(4 * size), meta = new Float32Array(4 * size).fill(NEVER);
+    const coef = new Float32Array(4 * size), square = new Float32Array(4 * size), meta = new Float32Array(4 * size).fill(NEVER);
     for (let k = FIRST_LEVEL; k <= top; k++) {
         const l = levels[k];
         for (let j = 0, o = 4 * offsets[k]; j < l.n; j++, o += 4) {
             coef[o] = l.am[2 * j]; coef[o + 1] = l.am[2 * j + 1]; coef[o + 2] = l.bm[2 * j]; coef[o + 3] = l.bm[2 * j + 1];
             meta[o] = l.ae[j]; meta[o + 1] = l.bm[2 * j] === 0 && l.bm[2 * j + 1] === 0 ? NO_EXPONENT : l.be[j]; meta[o + 2] = l.r[j];
+            square[o] = l.dm[2 * j]; square[o + 1] = l.dm[2 * j + 1];
+            meta[o + 3] = l.dm[2 * j] === 0 && l.dm[2 * j + 1] === 0 ? NO_EXPONENT : l.de[j];
         }
     }
-    return { coef, meta, offsets, top, first: levels[FIRST_LEVEL].r };
+    return { coef, square, meta, offsets, top, first: levels[FIRST_LEVEL].r };
 }

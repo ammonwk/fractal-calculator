@@ -1,12 +1,10 @@
 import React, { useState, useRef, useEffect } from 'react';
 import MathQuill, { addStyles as addMathquillStyles } from 'react-mathquill';
-import { tokenize } from '../EquationParser/tokenizing';
-import { parse } from '../EquationParser/parsing';
-import { translateToGLSL } from '../EquationParser/translateToGLSL';
 import VariableControl from './VariableControl';
 import ToggleSwitch from './ToggleSwitch';
 import Tooltip from './Tooltip';
 import RandomFractalButton from './RandomFractalButton';
+import { SCHEMES } from '../../engine/palettes.js';
 
 addMathquillStyles();
 
@@ -76,36 +74,28 @@ const Select = ({ label, value, onChange, options, tooltip, onMouseEnter, onMous
 function Controls({
     latexInput,
     setLatexInput,
-    onEquationChange,
+    error,
     iterations,
     onIterationsChange,
     cutoff,
     onCutoffChange,
+    colorScheme,
     onColorSchemeChange,
     variables,
     onVariableChange,
     onVariableDelete,
     onNewVariable,
-    fxaaIntensity,
-    setFxaaIntensity,
-    pixelSize,
-    setPixelSize,
+    relief,
+    setRelief,
     graphicsQuality,
     setGraphicsQuality,
     isJuliaSet,
     handleToggleChange,
-    handleSaveFractal,
-    setShareModalVisible,
-    setShareUrl,
-    initialLatexInput = latexInput,
     onLoadFractal
 }) {
-    const [error, setError] = useState(null);
     const [isCollapsed, setIsCollapsed] = useState(false);
-    const [colorScheme, setColorScheme] = useState('Smooth Gradient');
     const [isExpanded, setIsExpanded] = useState(false);
-    const timeoutRef = useRef(null);
-    const isInitialRender = useRef(true);
+    const firstLatex = useRef(latexInput).current;
     const [tooltip, setTooltip] = useState({
         visible: false,
         content: '',
@@ -129,50 +119,6 @@ function Controls({
         return () => document.head.removeChild(style);
     }, []);
 
-    // Input handling
-    const handleInputChange = (mathField) => {
-        const inputEquation = mathField.latex();
-        setLatexInput(inputEquation);
-        clearTimeout(timeoutRef.current);
-
-        try {
-            const tokens = tokenize(inputEquation, Object.keys(variables));
-            const replacedTokens = tokens.map(token =>
-                (variables.hasOwnProperty(token) ? variables[token].value : token)
-            );
-            const syntaxTree = parse(replacedTokens);
-            const glslCode = translateToGLSL(syntaxTree);
-            console.log(glslCode);
-            onEquationChange(glslCode);
-            setError(null);
-        } catch (error) {
-            if (error.message.includes("Invalid variable")) {
-                const variableName = error.message.match(/'([^']+)'/)[1];
-                setError({
-                    message: `No variable "${variableName}" has been declared.`,
-                    variableName
-                });
-            } else {
-                setError({ message: error.message });
-            }
-        }
-    };
-
-    // Effect for variable changes
-    useEffect(() => {
-        try {
-            if (!isInitialRender.current) {
-                handleInputChange({ latex: () => latexInput });
-            } else {
-                isInitialRender.current = false;
-            }
-        } catch (error) {
-            console.error('Error processing equation:', error);
-            setError({ message: 'An unexpected error occurred while processing the equation.' });
-        }
-        return () => clearTimeout(timeoutRef.current);
-    }, [variables]);
-
     // Event handlers
     const handleIterationsChange = (event) => {
         const value = parseInt(event.target.value, 10);
@@ -185,24 +131,6 @@ function Controls({
         const value = parseFloat(event.target.value);
         if (!isNaN(value) && value >= 0) {
             onCutoffChange(value);
-        }
-    };
-
-    const handleColorSchemeChange = (event) => {
-        const newColorScheme = event.target.value;
-        setColorScheme(newColorScheme);
-        onColorSchemeChange(newColorScheme);
-    };
-
-    const handleCreateVariable = (variableName) => {
-        onNewVariable(variableName);
-        setError(null);
-    };
-
-    const handlePixelSizeChange = (event) => {
-        const value = parseInt(event.target.value, 10);
-        if (!isNaN(value) && [1, 2, 4, 8, 16].includes(value)) {
-            setPixelSize(value);
         }
     };
 
@@ -233,7 +161,7 @@ function Controls({
         <div className={`canvas-container ${isCollapsed ? 'w-16 delay-300' : 'w-64 delay-0'} transition-width duration-300`}>
             <div className={`fixed w-64 flex-none transition-all duration-300 ease-in-out 
                ${isCollapsed ? '-translate-x-64' : 'translate-x-0'} 
-               bg-gray-800 backdrop-blur-sm text-white shadow-lg h-full 
+               bg-gray-800 text-white shadow-lg h-full 
                flex flex-col border-r border-gray-700`}>
                 <button
                     className={`absolute right-[-2rem] top-20 mr-8 p-2 text-sm text-white 
@@ -264,12 +192,12 @@ function Controls({
                             <div className="relative">
                                 <MathQuill
                                     latex={latexInput}
-                                    onChange={handleInputChange}
-                                    className="w-full bg-gray-700/50 backdrop-blur-sm 
+                                    onChange={(field) => setLatexInput(field.latex())}
+                                    className="w-full bg-gray-700/50 
                                             border border-gray-600 rounded-lg p-3
                                             focus-within:border-blue-500 transition-colors"
                                 />
-                                {latexInput === initialLatexInput && (
+                                {latexInput === firstLatex && (
                                     <div className="absolute top-3 right-3">
                                         <RandomFractalButton location="editor" onLoadFractal={onLoadFractal} />
                                     </div>
@@ -282,7 +210,7 @@ function Controls({
                                             <button
                                                 className="px-3 py-1 bg-red-500/20 hover:bg-red-500/30 
                                                         rounded-md transition-colors"
-                                                onClick={() => handleCreateVariable(error.variableName)}
+                                                onClick={() => onNewVariable(error.variableName)}
                                             >
                                                 Create Variable
                                             </button>
@@ -331,18 +259,8 @@ function Controls({
                         <Select
                             label="Color Scheme"
                             value={colorScheme}
-                            onChange={handleColorSchemeChange}
-                            options={[
-                                'Rainbow',
-                                'Snowflake',
-                                'Watercolors',
-                                'Twinkling Stars',
-                                'Psychedelics',
-                                'Fire and Embers',
-                                'Ocean Waves',
-                                'Aurora Borealis',
-                                'The Matrix'
-                            ]}
+                            onChange={(event) => onColorSchemeChange(event.target.value)}
+                            options={SCHEMES}
                             tooltip="Select the color scheme for the fractal"
                             onMouseEnter={(e) => handleMouseEnter("Select the color scheme used to display the fractal.", e)}
                             onMouseLeave={handleMouseLeave}
@@ -362,9 +280,9 @@ function Controls({
                                 min="0"
                                 max="100"
                                 value={graphicsQuality}
-                                onChange={(event) => setGraphicsQuality(parseInt(event.target.value, 10))} // Remove debouncing
+                                onChange={(event) => setGraphicsQuality(parseInt(event.target.value, 10))}
                                 className="w-full h-2 bg-gray-700 rounded-lg cursor-pointer 
-                                         accent-blue-500 graphics-quality-slider" // Add back the original class
+                                         accent-blue-500 graphics-quality-slider"
                                 aria-label="Graphics quality"
                             />
                         </div>
@@ -394,7 +312,7 @@ function Controls({
                                 <div className="space-y-2">
                                     <SectionHeader
                                         tooltip="Control iteration count"
-                                        onMouseEnter={(e) => handleMouseEnter("Controls the number of iterations for the fractal calculation. Higher values produce more detail but can be slower to compute.", e)}
+                                        onMouseEnter={(e) => handleMouseEnter("How many times the equation repeats at the starting zoom. It grows on its own as you zoom in, so raise it only to fill in dark areas.", e)}
                                         onMouseLeave={handleMouseLeave}
                                     >
                                         Iterations
@@ -402,7 +320,6 @@ function Controls({
                                     <input
                                         type="number"
                                         min="1"
-                                        max="1000"
                                         value={iterations}
                                         onChange={handleIterationsChange}
                                         className="w-full p-2 bg-gray-700/50 border border-gray-600 
@@ -411,29 +328,18 @@ function Controls({
                                     />
                                 </div>
 
-                                {/* Pixel Size Select */}
-                                <Select
-                                    label="Pixel Size"
-                                    value={pixelSize}
-                                    onChange={handlePixelSizeChange}
-                                    options={[1, 2, 4, 8, 16]}
-                                    tooltip="Select rendering pixel size"
-                                    onMouseEnter={(e) => handleMouseEnter("Select the size of pixels for rendering. Larger sizes improve performance but reduce detail.", e)}
-                                    onMouseLeave={handleMouseLeave}
-                                />
-
-                                {/* Sharpness Slider */}
+                                {/* Relief Slider */}
                                 <Slider
-                                    label="Sharpness"
-                                    value={fxaaIntensity}
-                                    onChange={(e) => setFxaaIntensity(parseFloat(e.target.value))}
+                                    label="Relief"
+                                    value={relief}
+                                    onChange={(e) => setRelief(parseFloat(e.target.value))}
                                     min={0}
-                                    max={2}
-                                    step={0.1}
-                                    tooltip="Adjust anti-aliasing"
-                                    onMouseEnter={(e) => handleMouseEnter("Adjusts the level of anti-aliasing applied to the fractal. Higher values increase sharpness but may reduce performance.", e)}
+                                    max={1}
+                                    step={0.05}
+                                    tooltip="Adjust lighting"
+                                    onMouseEnter={(e) => handleMouseEnter("Lights the picture from one side so its contours stand out. Turn it down for flat color.", e)}
                                     onMouseLeave={handleMouseLeave}
-                                    displayValue={`${Math.round(75 + (fxaaIntensity / 2) * 25)}%`}
+                                    displayValue={`${Math.round(relief * 100)}%`}
                                 />
 
                                 {/* Cutoff Value Input */}

@@ -1,7 +1,5 @@
 // Turns mouse, touch, trackpad and keyboard into camera motion. Everything eases, and everything goes
 // through the exact view, so there's no depth at which dragging gets coarse.
-import { TILE, tileKey } from './view.js';
-
 const WHEEL = 0.0032;            // octaves per pixel of wheel travel
 const EASE = 75;                 // ms for a zoom to cover most of its remaining distance
 const GLIDE = 320;               // ms for a flick to slow down
@@ -130,10 +128,14 @@ export class Gestures {
             const part = Math.abs(this.pending) < 0.002 ? this.pending : this.pending * (1 - Math.exp(-dt / EASE));
             this.pending -= part;
             this.applyZoom(part, this.anchor);
+            if (this.pointers.size === 0) this.attract(part, dt);
             zoomed += part;
         }
         if (this.drive && this.pointers.size === 0) {
-            const at = this.cursor || this.steer(dt), part = (this.drive * dt) / 1000;
+            // never outrun the picture: ease off while it's still catching up
+            const lag = Math.max(0, (engine.blur || 0) - 1.2), pace = 1 / (1 + 1.5 * lag * lag);
+            this.pace = (this.pace ?? 1) + (pace - (this.pace ?? 1)) * (1 - Math.exp(-dt / 250));
+            const at = this.cursor || this.steer(dt), part = (this.drive * this.pace * dt) / 1000;
             this.applyZoom(part, at);
             this.anchor = at;
             zoomed += part;
@@ -152,54 +154,58 @@ export class Gestures {
     }
 
     /**
-     * With no cursor to follow, a continuous zoom looks for somewhere to go: a spot where detail and
-     * open space meet, near where it's already heading. Zooming at a fixed point always ends in flat
-     * colour; this never does.
+     * Zooming in beside some detail would leave it behind and end in flat colour, so the detail
+     * nearest the cursor is drawn in under it as you go.
+     */
+    attract(amount, dt) {
+        if (amount <= 0) { this.pull = null; return; }
+        const { view, ratio } = this.engine;
+        this.pullAge = (this.pullAge ?? 1e9) + dt;
+        const map = this.pullAge > 100 && this.engine.detailMap();
+        if (map) {
+            this.pullAge = 0;
+            this.pull = null;
+            let best = 0.8 * view.height, here = false;
+            for (const [key, b] of map) {
+                if (!b.rough) continue;
+                const x = b.x - this.anchor[0], y = b.y - this.anchor[1], d = Math.hypot(x, y);
+                // rich patches count as nearer than lone wisps
+                let around = 0;
+                for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) if (map.get(key + i * 65536 + j)?.rough) around++;
+                if (d < 44 * ratio && around > 3) here = true;
+                const cost = d * (1.6 - around / 9);
+                if (cost < best) { best = cost; this.pull = [x, y]; }
+            }
+            if (here) this.pull = null;
+        }
+        if (!this.pull) return;
+        const k = 1 - Math.exp(-2.2 * amount), grown = this.pull.map((v) => v * 2 ** amount);
+        view.pan(-grown[0] * k, -grown[1] * k);
+        this.pull = grown.map((v) => v * (1 - k));
+    }
+
+    /**
+     * With no cursor to follow, a continuous zoom picks its own way: towards the summits of the
+     * iteration count, re-aiming as new detail comes into view. Zooming at a fixed point always ends
+     * in flat colour; this never does.
      */
     steer(dt) {
         const { engine } = this, { view } = engine;
-        const aim = this.aim ||= { at: [0, 0], next: 0 };
-        // while zooming about `aim`, slide it towards the middle of the screen
-        const k = 1 - Math.exp(-dt / 1400);
-        view.pan(-aim.at[0] * k, -aim.at[1] * k);
-        aim.at = [aim.at[0] * (1 - k), aim.at[1] * (1 - k)];
+        const aim = this.aim ||= { at: [0, 0], goal: null, next: 0 };
+        if (engine.found) { aim.goal = engine.found; engine.found = null; }
         aim.next -= dt;
-        if (aim.next > 0 || this.drive < 0) return aim.at;
-        const map = this.detailMap();
-        if (!map) { aim.next = 100; return aim.at; }
-        let best = null;
-        for (const [key, b] of map) {
-            if (!b.rough) continue;
-            let near = 0, known = 0;
-            for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) { const n = map.get(key + i * 65536 + j); if (n) { known++; near += n.rough ? 1 : 0; } }
-            if (known < 7) continue;
-            const far = Math.hypot(b.x - aim.at[0], b.y - aim.at[1]) / view.height;
-            const score = -Math.abs(near / known - 0.55) * 1.2 - far * 2.2;
-            if (!best || score > best.score) best = { score, x: b.x, y: b.y };
+        if (aim.next <= 0 && this.drive > 0) {
+            engine.seek(aim.goal ? engine.carry(aim.goal) : [0, 0]);
+            aim.next = 600 / Math.max(0.5, this.drive);
         }
-        if (best) { aim.at = [best.x, best.y]; aim.next = 450; } else aim.next = 150;
+        const goal = this.drive > 0 && aim.goal ? engine.carry(aim.goal) : [0, 0];
+        // glide the anchor onto the goal, and the goal towards the middle of the screen
+        const turn = 1 - Math.exp(-dt / 260), centre = 1 - Math.exp((-dt / 900) * Math.max(0.4, Math.abs(this.drive)));
+        aim.at = [aim.at[0] + (goal[0] - aim.at[0]) * turn, aim.at[1] + (goal[1] - aim.at[1]) * turn];
+        const move = goal.map((v) => -v * centre);
+        view.pan(move[0], move[1]);
+        aim.at = [aim.at[0] + move[0], aim.at[1] + move[1]];
         return aim.at;
-    }
-
-    // Which patches of the screen hold detail, from what the tile scheduler already worked out.
-    detailMap() {
-        const { engine } = this;
-        for (const L of [engine.L - 1, engine.L - 2, engine.L - 3]) {
-            const level = engine.levels.get(L);
-            if (!level) continue;
-            const g = engine.range(level), map = new Map();
-            for (let y = g.y0; y <= g.y1; y++) for (let x = g.x0; x <= g.x1; x++) {
-                const t = level.tiles.get(tileKey(x, y));
-                const n = t?.smooth?.parts || (t?.skip ? 2 : 0);
-                if (!n) continue;
-                for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
-                    const px = (x * TILE + ((i + 0.5) * TILE) / n - g.cx) / g.r, py = -(y * TILE + ((j + 0.5) * TILE) / n - g.cy) / g.r;
-                    map.set(((x - g.x0) * n + i + 1) * 65536 + (y - g.y0) * n + j + 1, { x: px, y: py, rough: !t.skip && !t.smooth.map[j * n + i] });
-                }
-            }
-            if (map.size > 12) return map;
-        }
-        return null;
     }
 
     dispose() { this.listeners.forEach((off) => off()); this.engine.motion = null; }

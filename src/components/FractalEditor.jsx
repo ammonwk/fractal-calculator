@@ -1,222 +1,157 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import FractalCanvas from './FractalCanvas/FractalCanvas';
 import Controls from './Controls/Controls';
 import TopBar from './Controls/TopBar';
 import InfoButton from './Controls/InfoButton';
+import ZoomReadout from './Controls/ZoomReadout';
 import { saveFractalState } from './services/FractalService';
 import ShareModal from './Controls/ShareModal';
 import RightSideBar from './Controls/RightSideBar';
+import { HOME_VIEW, readFormula, savedView } from '../fractal.js';
 
-function FractalEditor({
-    initialInput,
-    initialEquation,
-    initialIterations,
-    initialCutoff,
-    initialZoom,
-    initialOffset,
-    initialColorScheme,
-    initialVariables,
-    initialFxaaIntensity,
-    initialPixelSize,
-    initialIsJuliaSet,
-    initialJuliaParam,
-    onLoadFractal
-}) {
-    const [input, setInput] = useState(initialInput);
-    const [equation, setEquation] = useState(initialEquation);
-    const [iterations, setIterations] = useState(initialIterations);
-    const [cutoff, setCutoff] = useState(initialCutoff);
-    const [zoom, setZoom] = useState(initialZoom);
-    const [offset, setOffset] = useState(initialOffset);
-    const [colorScheme, setColorScheme] = useState(initialColorScheme);
-    const [variables, setVariables] = useState(initialVariables);
-    const [fxaaIntensity, setFxaaIntensity] = useState(initialFxaaIntensity);
-    const [pixelSize, setPixelSize] = useState(initialPixelSize);
-    const [isJuliaSet, setIsJuliaSet] = useState(initialIsJuliaSet);
-    const [shareModalVisible, setShareModalVisible] = useState({ visible: false, x: 0, y: 0 });
-    const [shareUrl, setShareUrl] = useState('');
+// Past this depth (octaves) an animating variable would whip the picture around, so zooming pauses it.
+const CALM_DEPTH = 3;
+
+function FractalEditor({ initial, onLoadFractal }) {
+    const [input, setInput] = useState(initial.input);
+    const [variables, setVariables] = useState(initial.variables || {});
+    const [iterations, setIterations] = useState(Number(initial.iterations) || 500);
+    const [cutoff, setCutoff] = useState(Number(initial.cutoff) || 100);
+    const [colorScheme, setColorScheme] = useState(initial.colorScheme || 'Rainbow');
+    const [relief, setRelief] = useState(initial.relief ?? 0.6);
     const [graphicsQuality, setGraphicsQuality] = useState(70);
-    const [juliaParam, setJuliaParam] = useState(initialJuliaParam);
-    const [continuousZoom, setContinuousZoom] = useState(null);
-    const [zoomRate, setZoomRate] = useState(1.02);
-    const mousePositionRef = useRef({ x: 0, y: 0 });
-    const sidebarRef = useRef(null);
+    const [isJuliaSet, setIsJuliaSet] = useState(!!initial.inJuliaSetMode);
+    const [juliaParam, setJuliaParam] = useState(initial.juliaParam || { x: 0, y: 0 });
+    const [share, setShare] = useState(null);
+    const [depth, setDepth] = useState(savedView(initial).zoom);
+    const [diving, setDiving] = useState(false);
+    const engineRef = useRef(null);
+    const gesturesRef = useRef(null);
+    const wasShallow = useRef(true);
 
-    useEffect(() => {
-        const handleCanvasClick = (e) => {
-            if (e.target.closest('.canvas-container') && !isOverSidebar()) {
-                setContinuousZoom(null);
-                setZoomRate(1.02);
-            }
-        };
-
-        window.addEventListener('click', handleCanvasClick);
-        return () => window.removeEventListener('click', handleCanvasClick);
-    }, []);
-
-    useEffect(() => {
-        const handleMouseMove = (e) => {
-            mousePositionRef.current = { x: e.clientX, y: e.clientY };  // Update ref directly
-        };
-
-        window.addEventListener('mousemove', handleMouseMove);
-        return () => window.removeEventListener('mousemove', handleMouseMove);
-    }, []);
-
-    const isOverSidebar = () => {
-        if (!sidebarRef.current) return false;
-        const rect = sidebarRef.current.getBoundingClientRect();
-        return mousePositionRef.current.x >= rect.left;  // Use ref instead of state
-    };
-
-    const handleZoom = (factor) => {
-        if (isOverSidebar()) {
-            setZoom(prevZoom => prevZoom * factor);
-        } else {
-            const canvas = document.querySelector('.canvas-container');
-            const canvasRect = canvas.getBoundingClientRect();
-            const mouseX = (mousePositionRef.current.x - canvasRect.left) / canvasRect.width;  // Use ref
-            const mouseY = (mousePositionRef.current.y - canvasRect.top) / canvasRect.height;  // Use ref
-
-            setZoom(prevZoom => {
-                const newZoom = prevZoom * factor;
-                const aspectRatio = canvasRect.width / canvasRect.height;
-
-                setOffset(prevOffset => ({
-                    x: prevOffset.x - ((mouseX - 0.5) * aspectRatio * 2.0) * (1 / prevZoom - 1 / newZoom),
-                    y: prevOffset.y + ((mouseY - 0.5) * 2.0) * (1 / prevZoom - 1 / newZoom)
-                }));
-
-                return newZoom;
-            });
-        }
-    };
-
-    const navigate = useNavigate();
-
-    const handleSaveFractal = async () => {
-        const fractalState = {
-            input,
-            equation,
-            iterations,
-            cutoff,
-            zoom,
-            offset,
-            colorScheme,
-            variables,
-            fxaaIntensity,
-            pixelSize,
-            inJuliaSetMode: isJuliaSet,
-            juliaParam
-        };
-        console.log("Saved Fractal State", fractalState);
-
+    // The last formula that made sense stays on screen while a new one is being typed.
+    const lastGood = useRef(null);
+    const { reading, error } = useMemo(() => {
         try {
-            const id = await saveFractalState(fractalState);
-            const shareUrl = `/share/${id}`;
-            return shareUrl; // Return the shareable URL instead of navigating
-        } catch (error) {
-            console.error('Error saving fractal', error);
-            return null;
+            lastGood.current = readFormula(input, variables);
+            return { reading: lastGood.current, error: null };
+        } catch (e) {
+            const missing = e.message.match(/^Invalid variable '([^']+)'/);
+            return { reading: lastGood.current, error: missing ? { message: `No variable "${missing[1]}" has been declared.`, variableName: missing[1] } : { message: e.message } };
+        }
+    }, [input, variables]);
+
+    const animating = Object.values(variables).some((v) => v.isPlaying);
+    const formula = useMemo(() => reading && {
+        ...reading, julia: isJuliaSet, c: [juliaParam.x, juliaParam.y], iterations, cutoff, animating,
+    }, [reading, isJuliaSet, juliaParam, iterations, cutoff, animating]);
+
+    const handleView = useCallback((engine) => {
+        const { zoom } = engine.view, shallow = zoom < CALM_DEPTH;
+        setDepth(zoom);
+        if (wasShallow.current && !shallow) {
+            setVariables((vars) => (Object.values(vars).some((v) => v.isPlaying) ? Object.fromEntries(Object.entries(vars).map(([k, v]) => [k, { ...v, isPlaying: false }])) : vars));
+        }
+        wasShallow.current = shallow;
+    }, []);
+
+    const handleReady = useCallback((engine, gestures) => {
+        engineRef.current = engine;
+        gesturesRef.current = gestures;
+        if (import.meta.env.DEV) Object.assign(window, { engine, gestures });
+    }, []);
+
+    const setDive = useCallback((rate) => {
+        gesturesRef.current?.setDrive(rate);
+        setDiving(rate !== 0);
+    }, []);
+
+    const resetView = () => {
+        setDive(0);
+        gesturesRef.current?.stop();
+        engineRef.current?.setView(HOME_VIEW.x, HOME_VIEW.y, HOME_VIEW.zoom);
+        setDepth(HOME_VIEW.zoom);
+        wasShallow.current = true;
+    };
+
+    const handleShare = async () => {
+        const { view } = engineRef.current, [x, y] = view.toDoubles();
+        try {
+            const id = await saveFractalState({
+                input, iterations, cutoff, colorScheme, relief, variables, juliaParam,
+                inJuliaSetMode: isJuliaSet,
+                view: { ...view.toStrings(), zoom: view.zoom },
+                // readable by versions of the site from before deep zoom
+                zoom: 2 ** Math.min(100, view.zoom), offset: { x: -x, y: -y },
+            });
+            setShare(`${window.location.origin}/share/${id}`);
+        } catch (e) {
+            console.error('Error saving fractal', e);
         }
     };
 
-    const handleGraphicsQualityChange = (quality) => {
-        setGraphicsQuality(quality);
-        const newPixelSize = quality > 75 ? 1 : quality > 50 ? 1 : quality > 25 ? 2 : 8;
-        const newIterations = quality > 75 ? 1000 : quality > 50 ? 500 : quality > 25 ? 250 : 100;
-        setPixelSize(newPixelSize);
-        setIterations(newIterations);
-    };
+    useEffect(() => {
+        // a click or drag on the picture ends a continuous zoom
+        const canvas = engineRef.current?.canvas;
+        const end = () => setDive(0);
+        canvas?.addEventListener('pointerdown', end);
+        return () => canvas?.removeEventListener('pointerdown', end);
+    }, [setDive]);
 
     return (
         <div className="relative-container">
             <TopBar />
             <div className="canvas-container">
                 <FractalCanvas
-                    equation={equation}
-                    iterations={iterations}
-                    cutoff={cutoff}
-                    zoom={zoom}
-                    offset={offset}
-                    setZoom={setZoom}
-                    setOffset={setOffset}
+                    formula={formula}
+                    initialView={savedView(initial)}
                     colorScheme={colorScheme}
-                    variables={variables}
-                    fxaaIntensity={fxaaIntensity}
-                    pixelSize={pixelSize}
+                    relief={relief}
+                    quality={0.5 + (graphicsQuality / 100) * 0.72}
                     inJuliaSetMode={isJuliaSet}
                     juliaParam={juliaParam}
                     setJuliaParam={setJuliaParam}
+                    onReady={handleReady}
+                    onView={handleView}
                 />
             </div>
             <Controls
                 latexInput={input}
                 setLatexInput={setInput}
-                equation={equation}
-                onEquationChange={setEquation}
+                error={error}
                 iterations={iterations}
                 onIterationsChange={setIterations}
                 cutoff={cutoff}
                 onCutoffChange={setCutoff}
+                colorScheme={colorScheme}
                 onColorSchemeChange={setColorScheme}
-                onResetView={() => { setZoom(0.9); setOffset({ x: 0.7, y: -0.12 }); }}
                 variables={variables}
                 onVariableChange={(name, value) => setVariables((prev) => ({ ...prev, [name]: value }))}
-                onVariableDelete={(name) => setVariables((prev) => {
-                    const newVars = { ...prev };
-                    delete newVars[name];
-                    return newVars;
-                })}
+                onVariableDelete={(name) => setVariables(({ [name]: _, ...rest }) => rest)}
                 onNewVariable={(name) => setVariables((prev) => ({
                     ...prev,
-                    [name]: { value: 1, min: 1, max: 3, step: 0.001, animationMode: 'none', isPlaying: false, playMode: 'loop', speed: 60, isExpanded: false }
+                    [name]: { value: 1, min: 1, max: 3, step: 0.001, animationMode: 'none', isPlaying: false, playMode: 'loop', speed: 60, isExpanded: false },
                 }))}
-                fxaaIntensity={fxaaIntensity}
-                setFxaaIntensity={setFxaaIntensity}
-                pixelSize={pixelSize}
-                setPixelSize={setPixelSize}
+                relief={relief}
+                setRelief={setRelief}
                 graphicsQuality={graphicsQuality}
-                setGraphicsQuality={handleGraphicsQualityChange}
+                setGraphicsQuality={setGraphicsQuality}
                 isJuliaSet={isJuliaSet}
                 handleToggleChange={() => setIsJuliaSet((prev) => !prev)}
-                handleSaveFractal={handleSaveFractal} // Pass down the modified handleSaveFractal
-                setShareModalVisible={setShareModalVisible} // Pass down the setShareModalVisible
-                setShareUrl={setShareUrl} // Pass down the setShareUrl
-                onLoadFractal={onLoadFractal} // Pass down the load fractal handler
-            />
-            <RightSideBar
-                onShare={async (event) => {
-                    const url = await handleSaveFractal();
-                    if (url) {
-                        setShareUrl(window.location.origin + url);
-                        // Position modal relative to the share button
-                        setShareModalVisible({
-                            visible: true,
-                            x: window.innerWidth - 300,
-                            y: 60
-                        });
-                    }
-                }}
-                onResetView={() => {
-                    setZoom(0.9);
-                    setOffset({ x: 0.7, y: -0.12 });
-                }}
-                onZoom={handleZoom}
-                sidebarRef={sidebarRef}
-                continuousZoom={continuousZoom}
-                setContinuousZoom={setContinuousZoom}
-                zoomRate={zoomRate}
-                setZoomRate={setZoomRate}
                 onLoadFractal={onLoadFractal}
             />
-            {shareModalVisible.visible && (
-                <ShareModal
-                    shareUrl={shareUrl}
-                    onClose={() => setShareModalVisible({ visible: false, x: 0, y: 0 })}
-                    initialPosition={{ x: shareModalVisible.x, y: shareModalVisible.y }}
-                />
+            <RightSideBar
+                onShare={handleShare}
+                onCapture={() => engineRef.current?.capture()}
+                onResetView={resetView}
+                onZoom={(octaves) => gesturesRef.current?.zoom(octaves, [0, 0])}
+                onDive={setDive}
+                diving={diving}
+                onLoadFractal={onLoadFractal}
+            />
+            <ZoomReadout octaves={depth} diving={diving} />
+            {share && (
+                <ShareModal shareUrl={share} onClose={() => setShare(null)} initialPosition={{ x: window.innerWidth - 300, y: 60 }} />
             )}
             <InfoButton />
         </div>

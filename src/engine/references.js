@@ -70,7 +70,7 @@ export class References {
         bla.offsets.forEach((o, i) => { offsets[i] = o; });
         const t = {
             u_orbit: dataTexture(gl, result.orbit), u_rare: dataTexture(gl, result.rare),
-            u_coef: dataTexture(gl, bla.coef), u_meta: dataTexture(gl, bla.meta),
+            u_coef: dataTexture(gl, bla.coef), u_square: dataTexture(gl, bla.square), u_meta: dataTexture(gl, bla.meta),
             ...(result.ab ? { u_ab: dataTexture(gl, result.ab) } : {}),
         };
         const next = {

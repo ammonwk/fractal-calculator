@@ -1,4 +1,10 @@
-const knownFunctions = ['sqrt', 'sin', 'cos', 'tan', 'exp', 'log'];
+const knownFunctions = [
+    'sqrt', 'sin', 'cos', 'tan', 'exp', 'log', 'ln', 'sinh', 'cosh', 'tanh',
+    'sec', 'csc', 'cot', 'arcsin', 'arccos', 'arctan', 'conj', 're', 'im',
+];
+
+// LaTeX spellings of functions that go by another name here
+const functionAliases = { overline: 'conj', bar: 'conj', Re: 're', Im: 'im' };
 const allowedVariables = ['z', 'c', 'i'];
 
 // spacing and formatting commands to ignore
@@ -240,8 +246,8 @@ export function tokenize(input, variables = []) {
             // Check if the command is a known constant or function
             if (isConstant(cmd)) {
                 tokens.push({ type: 'constant', value: knownConstants[cmd] });
-            } else if (isFunction(cmd)) {
-                tokens.push({ type: 'function', value: cmd });
+            } else if (isFunction(functionAliases[cmd] || cmd)) {
+                tokens.push({ type: 'function', value: functionAliases[cmd] || cmd });
             }
             // Handle special operators like \cdot
             else if (cmd === 'cdot') {
