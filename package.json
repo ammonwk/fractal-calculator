@@ -18,7 +18,8 @@
     "preview": "vite preview",
     "test": "jest",
     "test:watch": "jest --watch",
-    "verify": "node tools/verify.mjs"
+    "verify": "node tools/verify.mjs",
+    "verify:ui": "node tools/verify-ui.mjs"
   },
   "dependencies": {
     "@fontsource-variable/hanken-grotesk": "^5.3.1",

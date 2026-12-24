@@ -78,14 +78,9 @@ export function Segments({ label, value, options, onChange }) {
 }
 
 /** An icon that does something. Its name shows on hover, with the key that does the same. */
-export function Tool({ name, shortcut, className = '', children, onClick, ...rest }) {
+export function Tool({ name, shortcut, className = '', children, ...rest }) {
     return (
-        <button
-            type="button" className={`tool ${className}`} aria-label={name}
-            // a clicked button shouldn't keep the keyboard, or the space bar would press it again
-            onClick={(e) => { if (e.detail) e.currentTarget.blur(); onClick?.(e); }}
-            {...rest}
-        >
+        <button type="button" className={`tool ${className}`} aria-label={name} {...rest}>
             {children}
             <span className="tip" aria-hidden="true">{name}{shortcut && <kbd>{shortcut}</kbd>}</span>
         </button>
