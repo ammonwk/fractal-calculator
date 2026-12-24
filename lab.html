@@ -1,10 +1,12 @@
 <!DOCTYPE html><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#000}canvas{width:100vw;height:100vh;display:block}</style><canvas id="c"></canvas>
 <script type="module">
 import { Engine } from '/src/engine/engine.js';
+import { Gestures } from '/src/engine/gestures.js';
 import { tokenize } from '/src/components/EquationParser/tokenizing.jsx';
 import { parse } from '/src/components/EquationParser/parsing.jsx';
 window.make = (o = {}) => {
   const e = window.engine = new Engine(document.getElementById('c'), { onError: (x) => { window.failed = String(x.stack || x); } });
+  window.gestures = new Gestures(e, document.getElementById('c'));
   window.formula = (tex, params = {}, more = {}) => e.setFormula({ ast: (window.asts ||= {})[tex] ||= parse(tokenize(tex, Object.keys(params))), params, julia: false, iterations: 800, cutoff: 100, ...more });
   window.idle = () => new Promise((r) => { const t0 = performance.now(); let n = 0; const f = () => { if (!e.raf && !e.next) { if (++n > 3) return r(performance.now() - t0); } else n = 0; setTimeout(f, 5); }; f(); });
 };

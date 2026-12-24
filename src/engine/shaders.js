@@ -20,14 +20,16 @@ uniform vec4 u_rect;   // x, y, w, h in clip space
 const vec2 P[4] = vec2[4](vec2(0, 0), vec2(1, 0), vec2(0, 1), vec2(1, 1));
 void main() { gl_Position = vec4(u_rect.xy + P[gl_VertexID] * u_rect.zw, 0.0, 1.0); }`;
 
-const STATUS = `const uint RUN = 0u, ESCAPED = 1u, INSIDE = 2u, CAPPED = 3u, STUCK = 4u;\n`;
+const STATUS = `// spelled out because compilers may turn !(x <= y) into x > y, which NaN slips through
+bool beyond(float x, float limit) { return x > limit || isnan(x) || isinf(x); }
+const uint RUN = 0u, ESCAPED = 1u, INSIDE = 2u, CAPPED = 3u, STUCK = 4u;\n`;
 
 // How far between two whole iterations the escape happened, continuous across iterations.
 const SMOOTH = `
 uniform float u_lnR, u_logDegree;
 float lnmag(vec2 z) {
   float k = max(abs(z.x), abs(z.y));
-  if (!(k < 1e38)) return 88.0;
+  if (beyond(k, 1e38)) return 88.0;
   return log(k) + 0.5*log(dot(z/k, z/k));
 }
 float grow(float lr) { return log(1.0 + (lr > 20.0 ? lr : log(1.0 + exp(lr)))); }
@@ -75,7 +77,7 @@ const COMMON = `
 uniform ivec2 u_slot;     // this block's corner in the working texture
 uniform vec2 u_org;       // position of its first sample
 uniform float u_dx;       // spacing between samples
-uniform int u_steps, u_maxIter;
+uniform int u_steps, u_maxIter;   // iterations to advance by now, and to give up at
 uniform float u_R2;
 uniform int u_pass;       // how many times this block has been drawn; 0 starts it
 #define u_init (u_pass == 0)
@@ -101,7 +103,8 @@ void main() {
   }`}
   ${d.hoisted}
   vec2 last = z;
-  for (int i = 0; i < u_steps; i += ${BURST}) {
+  int goal = n + u_steps;
+  while (n < goal) {
     // a burst of bare steps, then the bookkeeping
     int stop = min(n + ${BURST}, u_maxIter);
     while (n < stop) {
@@ -109,7 +112,7 @@ void main() {
       ${d.body}
       z = ${d.result};
       n++;
-      if (!(dot(z, z) <= u_R2)) { status = ESCAPED; break; }
+      if (beyond(dot(z, z), u_R2)) { status = ESCAPED; break; }
     }
     if (status == ESCAPED) break;
     // returning to exactly the same value means it cycles forever: inside the set
@@ -117,8 +120,9 @@ void main() {
     if ((n & (n - 1)) == 0) zs = z;
     if (n >= u_maxIter) { status = CAPPED; break; }
   }
+  if (status == RUN && n >= u_maxIter) status = CAPPED;
   float part = status == ESCAPED ? 1.0 - overshoot(z, lnmag(last)) : 0.0;
-  ${live ? 'if (status == RUN) status = CAPPED; finish(status, status == ESCAPED ? n - 1 : n, part);' : `
+  ${live ? 'finish(status, status == ESCAPED ? n - 1 : n, part);' : `
   if (status == ESCAPED) { z.x = part; n--; }
   o_s0 = uvec4(floatBitsToUint(z), floatBitsToUint(zs)); o_s1 = uvec4(0, 0, n, status); o_s2 = uvec2(0, u_pass);`}
 }`;
@@ -127,6 +131,8 @@ void main() {
 export function deltaShader(program, live) {
     const d = deltaCode(program), direct = directCode(program), j = program.julia, trees = d.trees.length;
     const cIndex = program.nodes.findIndex((n) => n.op === 'c');
+    const hoistedNames = [...direct.hoisted.matchAll(/^\s*vec2 (t\d+)/gm)].map((h) => h[1]), hoisted = direct.hoisted.replace(/vec2 (t\d+ =)/g, '$1');
+    const general = !program.simple;       // z^n + c needs no fallback: its difference rule is exact at any size
     return `${HEAD}${STATUS}${GLSL_MATH}${d.math}${SMOOTH}${IO(live)}${COMMON}
 uniform sampler2D u_orbit, u_ab, u_rare, u_coef, u_meta;
 uniform int u_scale;      // positions are in units of 2^u_scale
@@ -144,8 +150,8 @@ float p2(int e) { return e < -126 ? 0.0 : intBitsToFloat((min(e, 127) + 127) << 
 int expo(float x) { return ((floatBitsToInt(x) >> 23) & 255) - 126; }
 ${d.stepFn}
 ${d.restFn}
+${hoistedNames.map((h) => `vec2 ${h};`).join(' ')}
 vec2 straight(vec2 z, vec2 c) {
-  ${direct.hoisted}
   ${direct.body}
   return ${direct.result};
 }
@@ -185,10 +191,13 @@ void main() {
   rescale();
   vec2 c = u_c + pos * s0;
   vec4 o = at(u_orbit, m);  // reference z; which special row applies, + 0.5 at an orbit's end; jump radius
+  ${hoisted}
   vec2 z = o.xy + s*w, last = z;
-  for (int i = 0; i < u_steps; i += ${BURST}) {
+  float zz = 0.0, dd = s*s*dot(w, w);
+  int goal = n + u_steps;
+  while (n < goal) {
     if (n >= u_maxIter) { status = CAPPED; break; }
-    float size = max(0.5*log2(dot(w, w)) + float(E), -1e29), zz, dd;
+    float size = max(0.5*log2(dot(w, w)) + float(E), -1e29);
     if (o.w > size && u_top > 0) {
       // jump: the difference is still small enough for the precomputed linear map
       int k = ${FIRST_LEVEL}, j = (m - 1) >> k, idx = u_off[k] + j;
@@ -233,6 +242,17 @@ void main() {
       do {
         ${program.hasCut ? 'g_cut = split;' : ''}
         last = z;
+        ${general ? `if (dd > 0.05) {
+          // far from the reference there's nothing to cancel, so just evaluate the formula
+          z = straight(z, c);
+          m++;
+          o = at(u_orbit, m);
+          w = z - o.xy;
+          if (E != 0) { E = 0; rescaleBy(1.0, s0); ${d.exact ? 'slope = pos * s0;' : ''} }
+          zz = dot(z, z); dd = dot(w, w);
+          ${program.hasCut ? 'g_cut = false;' : ''}
+          continue;
+        }` : ''}
         ${d.exact ? `vec4 A = at(u_ab, m);
         w = cmul(A.xy, w)${j || cIndex < 0 ? '' : ' + cmul(A.zw, slope)'} + s * restDelta(o.xy, w);` : 'w = stepDelta(o.xy, w);'}
         m++;
@@ -246,7 +266,7 @@ void main() {
       float big = max(abs(w.x), abs(w.y));
       if (big > 1e6 || big < 1e-9) { normalize_w(); rescale(); }
     }
-    if (!(zz <= u_R2)) { status = ESCAPED; break; }
+    if (beyond(zz, u_R2)) { status = ESCAPED; break; }
     if (o.z == 0.0) {
       // Closer to 0 than to the reference? Then restart from the orbit of 0, where precision is plentiful.
       if (zz < dd) {
@@ -280,8 +300,9 @@ void main() {
       o = at(u_orbit, m);
     }
   }
+  if (status == RUN && n >= u_maxIter) status = CAPPED;
   float part = status == ESCAPED ? 1.0 - overshoot(z, lnmag(last)) : 0.0;
-  ${live ? 'if (status == RUN) status = CAPPED; finish(status, status == ESCAPED ? n - 1 : n, part);' : `
+  ${live ? 'finish(status, status == ESCAPED ? n - 1 : n, part);' : `
   if (status == ESCAPED) { w.x = part; n--; }
   o_s0 = uvec4(floatBitsToUint(w), floatBitsToUint(ws)); o_s1 = uvec4(E, m, n, status); o_s2 = uvec2(Es, status == RUN ? turns : u_pass);`}
 }`;

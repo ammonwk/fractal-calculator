@@ -757,7 +757,7 @@ export class Engine {
         const data = new Float32Array(rects.length * 10);
         rects.forEach((r, i) => data.set(r, i * 10));
         gl.bufferData(gl.ARRAY_BUFFER, data, gl.STREAM_DRAW);
-        this.shade.use({ u_values: texture, u_layer: layer, u_size: [w, h], u_scheme: this.scheme, u_time: ((now - this.start) / 1000) % 3600, u_shift: scene.shift, u_relief: this.relief });
+        this.shade.use({ u_values: texture, u_layer: layer, u_size: [w, h], u_scheme: this.scheme, u_time: ((now - this.start) / 1000) % 3600, u_shift: scene.shift, u_relief: this.relief * (scene.smooth.u_logDegree ? 1 : 0.6) });
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, rects.length);
     }
 
@@ -766,7 +766,8 @@ export class Engine {
         const { gl, view } = this;
         if (!this.composer.ready() || !this.shade.ready()) return false;
         const animated = ANIMATED.has(SCHEMES[this.scheme]);
-        const palette = `${this.scheme}|${this.relief}`;
+        // shading works in screen pixels, so it follows the zoom in steps too small to see
+        const palette = `${this.scheme}|${this.relief}|${Math.round(view.density * 12)}`;
         const quads = [], used = new Set();
         let covered = true, still = !animated;
         const { live } = this;
@@ -814,13 +815,13 @@ export class Engine {
         for (const t of used) if (animated || t.stale) {
             const s = this.slotAt(t.slot);
             if (!byLayer.has(s.layer)) byLayer.set(s.layer, []);
-            byLayer.get(s.layer).push([s.x, s.y, STORED, STORED]);
+            byLayer.get(s.layer).push([s.x, s.y, STORED, STORED, 2 ** (t.level.L - view.density)]);
             t.stale = false;
         }
         for (const [layer, rects] of byLayer) this.shadeRects(this.values, this.colorFbo[layer], layer, this.sheet, this.sheet, rects, scene, now);
 
         const backdrop = live?.view && (scene.live || !covered);
-        if (backdrop && !live.frozen && (animated || live.shadeKey !== palette)) { this.shadeRects(live.value, live.fbos[2], 0, live.w, live.h, [[0, 0, live.uw, live.uh]], scene, now); live.shadeKey = palette; }
+        if (backdrop && !live.frozen && (animated || live.shadeKey !== palette)) { this.shadeRects(live.value, live.fbos[2], 0, live.w, live.h, [[0, 0, live.uw, live.uh, 2 ** (live.density - view.density)]], scene, now); live.shadeKey = palette; }
 
         gl.bindFramebuffer(gl.FRAMEBUFFER, target);
         gl.viewport(0, 0, view.width, view.height);

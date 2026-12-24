@@ -152,10 +152,13 @@ export class OrbitBuilder {
                 ae = e === -Infinity ? 0 : e;
             } catch (e) { if (!(e instanceof Escaped)) throw e; }
         }
+        // z^1.2 and the like have no derivative at 0; the shader treats that point as a special case
+        const bad = !a.every(Number.isFinite) || !b.every(Number.isFinite);
+        if (bad) return { a: a.every(Number.isFinite) ? a : [0, 0], ae, b: b.every(Number.isFinite) ? b : [0, 0], be, r: -Infinity };
         const la = lg(a) + ae, lb = lg(b);
         const ok = lg(j.zc) + log2dc < LOG2_EPS + la && lg(j.cc) - 1 + log2dc < LOG2_EPS + lb;
         const curve = lg(j.zz) - 1;
-        const r = ok ? Math.min(LOG2_EPS + la - curve, -4) : -Infinity;
+        const r = ok && !Number.isNaN(curve) ? Math.min(LOG2_EPS + la - curve, -4) : -Infinity;
         return { a, ae, b, be, r };
     }
 

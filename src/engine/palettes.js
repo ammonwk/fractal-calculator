@@ -10,14 +10,17 @@ export const ANIMATED = new Set(['Twinkling Stars', 'Psychedelics', 'Fire and Em
 
 export const SHADE_VERTEX = `${HEAD}
 layout(location = 0) in vec4 a_rect;   // x, y, w, h in texels, the same in source and target
+layout(location = 1) in vec4 a_scale;  // x: samples per screen pixel
 uniform vec2 u_size;
+flat out float v_scale;
 const vec2 P[4] = vec2[4](vec2(0, 0), vec2(1, 0), vec2(0, 1), vec2(1, 1));
-void main() { gl_Position = vec4((a_rect.xy + P[gl_VertexID] * a_rect.zw) / u_size * 2.0 - 1.0, 0.0, 1.0); }`;
+void main() { v_scale = a_scale.x; gl_Position = vec4((a_rect.xy + P[gl_VertexID] * a_rect.zw) / u_size * 2.0 - 1.0, 0.0, 1.0); }`;
 
 export const SHADE_FRAGMENT = `${HEAD}${STATUS}
 uniform usampler2DArray u_values;
 uniform int u_layer, u_scheme;
 uniform float u_time, u_shift, u_relief;
+flat in float v_scale;
 layout(location = 0) out vec4 o_color;
 const float TAU = 6.283185307;
 
@@ -63,15 +66,15 @@ void main() {
   float x = nu < 120.0 ? nu : 120.0 * (1.0 + log(nu / 120.0));
   vec3 c = linear(scheme(x));
 
-  // The count's gradient gives the distance to the set: 1/gradient, in samples. Filaments thinner
-  // than a sample would otherwise be random speckle; fading them by distance draws them as lines.
+  // The count's gradient gives the distance to the set: 1/gradient, here in screen pixels so every
+  // zoom level of tiles agrees. Filaments thinner than a pixel would otherwise be random speckle;
+  // fading them by distance draws them as fine lines.
   uint lm = (v.y >> 10) & 2047u;
   if (lm > 0u) {
-    float slope = exp2(float(lm) / 48.0 - 14.0), angle = float(v.y >> 21) / 2048.0 * TAU;
+    float slope = exp2(float(lm) / 48.0 - 14.0) * v_scale, angle = float(v.y >> 21) / 2048.0 * TAU;
     float dist = 0.72 / slope;
-    c *= 1.0 - exp(-1.6 * dist) * 0.92;
-    // Light by the direction of the slope alone, so it looks the same at every zoom level.
-    float light = cos(angle - 2.35), tilt = u_relief * smoothstep(0.0, 1.0, dist);
+    c *= 1.0 - 0.92 * exp(-1.6 * dist);
+    float light = cos(angle - 2.35), tilt = u_relief * smoothstep(0.0, 1.0, dist) * smoothstep(0.0004, 0.006, slope);
     c *= 1.0 + 0.5 * tilt * light;
     c += 0.06 * tilt * pow(max(light, 0.0), 8.0);
   }
