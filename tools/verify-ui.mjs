@@ -40,6 +40,7 @@ class FakeServer {
         this.saved = null;
         this.failing = false;
         this.reports = []; // the reasons given in reports of trouble
+        this.deeds = []; // what people have done
     }
 
     async handle(route) {
@@ -54,6 +55,15 @@ class FakeServer {
         if (name === 'trouble') {
             this.reports.push(JSON.parse(request.postDataJSON().report).reason);
             return route.fulfill({ json: {} });
+        }
+        if (name === 'usage') {
+            this.deeds.push(request.postDataJSON().what);
+            return route.fulfill({ json: {} });
+        }
+        if (name === 'admin/getAllFractals') return route.fulfill({ json: { fractals: [] } });
+        if (name === 'admin/getUsage') {
+            const day = { _id: new Date().toISOString().slice(0, 10), opened: 9, explored: 4, exploredAgain: 1 };
+            return route.fulfill({ json: { days: [day] } });
         }
         if (name === 'getFractalName') return route.fulfill({ json: { name: 'Neon Reef' } });
         return route.fulfill({ status: 404, json: { error: 'gone' } });
@@ -425,6 +435,26 @@ const sections = {
         await page.reload();
         await page.waitForFunction(() => window.engine?.presentable);
         report('but only once', (await zoomOf(page)) < 1);
+    },
+
+    async counting() {
+        server.deeds = [];
+        const page = await visit();
+        await eventually('opening the page counts', async () => server.deeds.includes('opened'));
+        report('but not yet as somebody looking around', !server.deeds.includes('explored'));
+        await page.mouse.click(...PICTURE);
+        await page.keyboard.press(' ');
+        await page.keyboard.press(' ');
+        await page.keyboard.press(' ');
+        await eventually('that takes a touch', async () => server.deeds.includes('explored'));
+        await page.waitForTimeout(300);
+        report('and each thing counts once', server.deeds.sort().join() === 'dived,explored,opened');
+        await page.goto(`${url}/manage-fractals`);
+        await page.fill('input[type=password]', 'anything');
+        await page.keyboard.press('Enter');
+        await eventually('the admin page sums it up', async () =>
+            (await textOf(page, 'main')).includes('9 opened it, 4 looked around (1 not for the first time)'),
+        );
     },
 
     async addresses() {

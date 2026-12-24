@@ -73,22 +73,33 @@ export default function Canvas({
     useEffect(() => {
         const canvas = canvasRef.current;
         let engine;
+        let silent = false;
         const fail = (kind) => {
             setFailure(kind);
             report(kind, engine?.describe());
         };
         try {
             engine = new Engine(canvas, {
+                frugal: life > 0, // it may have been too much to ask
                 onView: () => onZoom(engine.view.zoom),
                 onError: (error) => {
                     note('error', String(error).slice(0, 300));
                     fail('equation');
                 },
                 onLost: () => {
+                    if (silent) return; // that's no news
                     note('lost', { asleep: engine.asleep, awakeFor: Math.round(performance.now() - engine.wokeAt) });
                     report('lost', engine.describe());
                 },
+                onBack: () => {
+                    note('back');
+                    if (!silent) return;
+                    silent = false;
+                    setFailure(null);
+                    onReady(camera);
+                },
                 onGone: () => {
+                    if (silent) return;
                     note('gone');
                     viewRef.current = camera.here();
                     onCutOff();
@@ -109,7 +120,13 @@ export default function Canvas({
         engineRef.current = engine;
         camera.goTo(viewRef.current, formula?.julia);
         onReady(camera);
-        if (!engine.responsive) fail('silent');
+        silent = !engine.responsive;
+        if (silent && !life) {
+            note('silent', engine.dead);
+            setLife(1);
+        } else if (silent) {
+            fail('silent');
+        }
         return () => {
             veil.dispose();
             gestures.dispose();

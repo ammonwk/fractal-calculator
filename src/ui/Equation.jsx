@@ -1,6 +1,7 @@
 import { memo, useCallback, useLayoutEffect, useRef } from 'react';
 import { addStyles, EditableMathField, StaticMathField } from 'react-mathquill';
 import { FiPlus } from 'react-icons/fi';
+import { did } from '../usage.js';
 import { Name } from './parts.jsx';
 import { NEW_VARIABLE } from './variables.js';
 
@@ -128,7 +129,10 @@ function Equation({ latex, error, patch, onExample }) {
                 <EditableMathField
                     latex={latex}
                     config={CONFIG}
-                    onChange={(f) => patch({ input: f.latex() })}
+                    onChange={(f) => {
+                        if (f.latex() !== latex && box.current.contains(document.activeElement)) did('typed');
+                        patch({ input: f.latex() });
+                    }}
                     mathquillDidMount={(f) => {
                         field.current = f;
                         f.el().querySelector('textarea')?.setAttribute('aria-label', 'Equation');

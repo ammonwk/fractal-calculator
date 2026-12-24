@@ -14,6 +14,7 @@ const by2 = (x, e) => {
     return x * p2(h) * p2(e - h);
 };
 
+const NOTHING = -1e29; // log2 of a difference of zero
 const TURNS = 1500; // steps and jumps after which a point counts as inside
 
 // Each rule gives [f(a + da, b + db) - f(a, b)] without subtracting nearly equal numbers. v is f(a, b).
@@ -210,7 +211,8 @@ export class Field {
             let k = -1;
             let j = 0;
             let l = null;
-            const size = Math.log2(Math.max(Math.abs(wx), Math.abs(wy))) + E + 0.5;
+            // no difference at all is still more than what a jump that's never allowed asks for
+            const size = Math.max(NOTHING, Math.log2(Math.max(Math.abs(wx), Math.abs(wy))) + E + 0.5);
             if (levels.length && m > 0 && m < part.end) {
                 // the longest jump that starts here and is still accurate at this distance
                 for (let q = 0; q < levels.length; q++) {

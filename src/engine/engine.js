@@ -29,25 +29,29 @@ const nothing = () => {};
 
 export class Engine {
     /**
-     * `size` fixes the picture's size in pixels, for canvases that aren't on the page.
+     * `size` fixes the picture's size in pixels, for canvases that aren't on the page. `frugal` has it
+     * make do with little memory, as on phones.
      *   onView      the view has changed
      *   onFinished  a frame left nothing to improve
      *   onError     the formula can't be drawn
      *   onLost      the browser took the GPU away, and may give it back
+     *   onBack      it did
      *   onGone      it didn't; it takes a new canvas to go on
      */
     constructor(
         canvas,
         {
             size = null,
+            frugal = false,
             onView = nothing,
             onFinished = nothing,
             onError = nothing,
             onLost = nothing,
+            onBack = nothing,
             onGone = nothing,
         } = {},
     ) {
-        Object.assign(this, { canvas, size, onView, onFinished, onError, onLost, onGone });
+        Object.assign(this, { canvas, size, frugal, onView, onFinished, onError, onLost, onBack, onGone });
         this.view = new View();
         this.motion = null; // set by Gestures: moves the view each frame, and says whether it did
         this.focus = [0, 0]; // where attention is, in pixels from the centre
@@ -85,7 +89,8 @@ export class Engine {
     setup() {
         const { canvas, view } = this;
         const gl = getContext(canvas);
-        const small = Math.min(screen.width, screen.height) < 600; // phones have little memory
+        const small = this.frugal || Math.min(screen.width, screen.height) < 600; // phones have little memory
+        const sound = this.asleep || responds(gl);
         this.gl = gl;
         this.references?.dispose();
         this.references = new References(gl, view, () => this.wake());
@@ -100,7 +105,8 @@ export class Engine {
         this.compositor = new Compositor({ gl, view, tiles, live: this.live });
         this.compositor.setLook(...this.look);
         this.emptied = false;
-        this.responsive = this.asleep || responds(gl); // whether the GPU does what it's told
+        this.responsive = this.asleep || (sound && responds(gl)); // whether the GPU does what it's told
+        this.dead = this.responsive ? null : sound ? 'since it was set up' : 'from the start';
         this.lost = !this.responsive;
     }
 
@@ -121,7 +127,7 @@ export class Engine {
 
     handleReturn() {
         this.lost = false;
-        this.emptied = true;
+        this.emptied = this.returning = true;
         clearTimeout(this.waiting);
         this.wake();
     }
@@ -217,6 +223,8 @@ export class Engine {
                 this.onGone();
                 return;
             }
+            if (this.returning) this.onBack();
+            this.returning = false;
             if (this.frame(now, gap)) this.raf = requestAnimationFrame(this.tick);
             else if (this.scene) this.pace.remember();
         } catch (error) {
@@ -342,6 +350,7 @@ export class Engine {
             tiles: tiles.all.size,
             orbit: references.current?.length,
             iterations: refiner.cap,
+            dead: this.dead,
             typical: scene?.typical,
             ...pace.describe(),
         };

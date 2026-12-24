@@ -1,27 +1,36 @@
 import { describe, expect, it } from 'vitest';
-import { BigContext, bigEvaluator, fromDecimal, toNumber } from '../src/engine/bigfixed.js';
+import { BigContext, Escaped, bigEvaluator, fromDecimal, toNumber } from '../src/engine/bigfixed.js';
 import { Field } from '../src/engine/field.js';
 import { Scout } from '../src/engine/scout.js';
+import { scaled } from '../src/engine/view.js';
 import { program, seeded } from './helpers.js';
 
-describe('escape counts on the CPU', () => {
-    const exact = (p, x, y, P, limit) => {
-        const k = new BigContext(P);
-        const at = [x, y];
-        const step = bigEvaluator(p, k, at);
-        let z = p.julia ? at : [0n, 0n];
-        for (let n = 1; n <= limit; n++) {
+/** The smooth count of an exact point, at the pace of exact arithmetic. */
+const exact = (p, x, y, P, limit) => {
+    const k = new BigContext(P);
+    const at = [x, y];
+    const step = bigEvaluator(p, k, at);
+    let z = p.julia ? at : [0n, 0n];
+    for (let n = 1; n <= limit; n++) {
+        try {
             z = step(z);
-            const size = Math.hypot(toNumber(z[0], P), toNumber(z[1], P));
-            if (size > 100) return n - Math.log(Math.log(size) / Math.log(100)) / Math.log(p.degree);
+        } catch (error) {
+            if (error instanceof Escaped) return n;
+            throw error;
         }
-        return Infinity;
-    };
+        const size = Math.hypot(toNumber(z[0], P), toNumber(z[1], P));
+        if (size > 100) return p.degree ? n - Math.log(Math.log(size) / Math.log(100)) / Math.log(p.degree) : n;
+    }
+    return Infinity;
+};
+
+describe('escape counts on the CPU', () => {
     it.each([
         ['z^2+c', {}, '-0.6', '0', 0],
         ['z^2+c+az-\\frac{a}{2}', { a: 0.185 }, '-0.678657907791945402831146', '0.426664829985944848989021', 55],
         ['z^2+c+\\frac{1}{z+a}', { a: 3.95 }, '-0.6', '0.1', 3],
         ['z^2+\\left|z\\right|c+c', {}, '-0.4', '0.5', 4],
+        ['c^z', {}, '-1.244509919463029901048', '0.12026014040233270174', 28], // all points are equal after a step
         ['z^2+c', {}, '0', '1', 800],
         ['z^2+c', {}, '0', '1', 3000],
     ])('%s %o near %s, %s at 2^%d', (latex, params, x, y, zoom) => {
@@ -51,6 +60,7 @@ describe('the scout', () => {
     it.each([
         ['z^2+c', {}, '-0.7', '0.12', 0, 2],
         ['z^2+c+az-\\frac{a}{2}', { a: 0.25 }, '-0.7', '0.12', 0, 2],
+        ['c^z', {}, '-1.244509919463029901048', '0.12026014040233270174', 24, 1],
         ['z^2+c', {}, '0', '1', 1000, 1],
     ])('never flies %s %o into an empty place', (latex, params, x, y, from, plans) => {
         const p = program(latex, params);
@@ -66,23 +76,11 @@ describe('the scout', () => {
                 quick: true,
             });
             expect(plan).not.toBeNull();
-            // look at the chosen place afresh, from a reference of its own
-            const f = new Field(
-                {
-                    program: p,
-                    P: plan.P,
-                    cx: plan.x,
-                    cy: plan.y,
-                    maxIter: 9000,
-                    radius: 100,
-                    resolution: Math.ceil(zoom) + 60,
-                    log2dc: 1.5 - zoom,
-                },
-                -zoom,
-            );
+            // the scout may be fooling itself, so look at the place it chose with other eyes
             for (const r of [2 ** -4, 2 ** -9]) {
+                const near = (v, g) => v + scaled(g, -zoom, plan.P);
                 const counts = Array.from({ length: 32 }, (_, i) =>
-                    f.count(r * Math.cos(i / 5.1), r * Math.sin(i / 5.1)),
+                    exact(p, near(plan.x, r * Math.cos(i / 5.1)), near(plan.y, r * Math.sin(i / 5.1)), plan.P, 2000),
                 );
                 expect(Math.max(...counts) - Math.min(...counts)).toBeGreaterThan(1);
             }

@@ -106,3 +106,9 @@
     box-shadow: 0 0 0 1px var(--line) inset;
     font-size: 16px;
 }
+
+.admin header + p {
+    margin: -8px 0 20px;
+    font-size: 14px;
+    color: var(--soft);
+}

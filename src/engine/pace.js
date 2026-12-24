@@ -12,6 +12,7 @@ const FIRST_GRANT = { direct: 4000, delta: 1500, live: 300 }; // units per frame
 const AT_REST = 26; // ms of work per frame while nothing on screen is moving
 const AGES = 150; // ms after which work that isn't back means the GPU is in trouble
 const STUCK = 250; // ms after which nothing more is sent until it is
+const RESIGNED = 1500; // ms of doing ever less in vain before it's taken for how things are
 const REMEMBERED = 24; // latest frames' work to be able to tell about
 
 const clamp = (v, low, high) => Math.max(low, Math.min(high, v));
@@ -37,12 +38,18 @@ export class Pace {
         this.steady = false; // whether frames are following each other
 
         this.timer = gl.getExtension('EXT_disjoint_timer_query_webgl2');
+        this.moved = { frames: 0, late: 0 }; // how smoothly the picture has been moving
         this.done = []; // the latest frames' work: [kinds, units, ms it took]
         this.queries = []; // timed work that isn't back yet
         // where there is no timer:
         this.untimed = {}; // units handed out this frame
         this.handed = null; // what the last frame got
         this.fences = []; // earlier frames' work that the GPU hasn't finished yet
+        this.backlog = []; // how many there were at the latest frames that came on time
+        this.untested = 30; // frames until what's usual is put to the test
+        this.light = 0; // frames that are to get little to do, for that
+        this.behind = 0; // for how many frames in a row there have been more than usual
+        this.kept = 0; // when it last kept up
         this.lastDone = 0;
         this.alarmed = 0;
         this.compiling = false;
@@ -70,14 +77,22 @@ export class Pace {
         // Some browsers deliver frames in pairs when they're busy, a very short one after a long one, so
         // it's the average of neighbours that counts.
         const frameTime = this.steady ? (gap + this.lastGap) / 2 : gap;
+        if (!this.timer) this.readFences(now);
         if (this.steady) {
-            this.recent.push(frameTime);
-            if (this.recent.length > 40) this.recent.shift();
-            // The display's own frame time is about the shortest lately. (Timestamps jitter, so not the very shortest.)
-            if (this.recent.length > 8) this.interval = clamp([...this.recent].sort((a, b) => a - b)[2], 4, 34);
-            // our share shrinks when frames arrive late and recovers after
+            const late = frameTime > this.interval * 1.5;
+            const ours = this.timer ? late : this.isBehind(now, late, moving);
+            // The display's own frame time is about the shortest lately. (Timestamps jitter, so not the very
+            // shortest.) Frames that we hold up say nothing about it, unless doing less doesn't help.
+            if (this.timer || !ours || now - this.kept > RESIGNED) {
+                this.recent.push(frameTime);
+                if (this.recent.length > 40) this.recent.shift();
+                if (this.recent.length > 8) this.interval = clamp([...this.recent].sort((x, y) => x - y)[2], 4, 34);
+            }
+            // our share shrinks when we make frames late and recovers after
             if (moving) {
-                this.share = clamp(frameTime > this.interval * 1.5 ? this.share * 0.85 : this.share + 0.02, 0.3, 1);
+                this.share = clamp(late && ours ? this.share * 0.85 : this.share + 0.02, 0.3, 1);
+                this.moved.frames++;
+                if (gap > this.interval * 1.5) this.moved.late++;
             }
         }
         this.last = now;
@@ -85,6 +100,36 @@ export class Pace {
         this.steady = true;
         if (!this.timer) this.learnFromFrame(frameTime);
         return gap;
+    }
+
+    /**
+     * Whether the GPU can't keep up: work of earlier frames has been unfinished at the start of two in a
+     * row. Once may be because the page was busy and sent it late. This shows before frames come late,
+     * and late ones without it are somebody else's doing.
+     */
+    isBehind(now, late, moving) {
+        const { fences, backlog, handed } = this;
+        if (!moving) {
+            // it's given more than it can do in a frame then
+            this.behind = 0;
+            this.kept = now;
+            return fences.length > 0;
+        }
+        if (!handed) return this.behind > 1;
+        // some browsers always tell a frame or two later, but then the frames themselves are on time
+        if (!late) backlog.push(fences.length);
+        if (backlog.length > 60) backlog.shift();
+        const usual = late ? 0 : Math.min(...backlog);
+        this.behind = fences.length > usual ? this.behind + 1 : 0;
+        if (this.behind < 2) this.kept = now;
+        // Is it that, or a GPU that has never had time to finish? Two frames with little to do will show.
+        this.light = Math.max(0, this.light - 1);
+        if (this.untested-- < 0 && usual > 0) {
+            this.light = 2;
+            this.untested = 600;
+            this.backlog = [];
+        }
+        return this.behind > 1;
     }
 
     // ---- how much ----
@@ -111,10 +156,8 @@ export class Pace {
 
     /** How many ms of tile work to hand out this frame. There's nothing to keep smooth while the picture holds still. */
     budget(kind, scene, moving) {
-        return Math.min(
-            moving ? this.interval * 0.5 * this.share : AT_REST,
-            this.grant(kind, scene) / this.rates[kind],
-        );
+        const most = moving ? this.interval * 0.5 * this.share : AT_REST;
+        return Math.min(this.light ? 1 : most, this.grant(kind, scene) / this.rates[kind]);
     }
 
     /** How many units' worth of steps a live picture can afford, as it has to be drawn in one go. */
@@ -272,21 +315,21 @@ export class Pace {
         }
     }
 
-    /** How the last frame's work went, going by when this frame came. */
+    /** How the last frame's work went, going by when this frame came and what has been finished by then. */
     learnFromFrame(frameTime) {
-        const { handed, interval } = this;
+        const { handed, interval, behind } = this;
         if (!handed?.fair) return;
         const { kinds, expected, moving } = handed;
         const late = frameTime > Math.max(interval * 1.6, expected * 1.35);
-        // Boldly while the picture holds still, and only on the strength of a job big enough to tell. While
-        // it moves, gently both ways: every late frame is a stutter, but `share` already answers those, and
-        // not all of them are our doing.
         if (moving) {
-            if (expected > 3) this.scale(kinds, late ? 0.96 : 1.01);
+            // every late frame is a stutter, so without probing for them
+            if (behind > 1) this.scale(kinds, 0.9);
+            else if (!late && !behind && expected > 2) this.scale(kinds, 1.005);
         } else if (late) {
+            // boldly while the picture holds still, on the strength of a job big enough to tell
             if (expected > 3) this.scale(kinds, 0.8);
         } else if (expected > 0.6 * interval && this.fences.length < 3) {
-            this.scale(kinds, 1.15);
+            this.scale(kinds, 1.1);
         }
     }
 }

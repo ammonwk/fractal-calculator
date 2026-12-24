@@ -3,11 +3,13 @@
 import { sendReport } from '../api.js';
 import { diary, note } from './diary.js';
 
-const MOST = 8; // reports from one page
+const MOST = 8; // reports of trouble from one page
+const FLIGHTS = 2; // and of dives
 const BEAT = 5000; // ms
 const OPEN = 'juliascope.open'; // where a page leaves word that it's still there
 
 let sent = 0;
+let flights = 0;
 
 function device() {
     const { userAgent, hardwareConcurrency, deviceMemory } = navigator;
@@ -19,13 +21,21 @@ function device() {
     };
 }
 
-/** Sends a report. `state` is whatever is known about what was going on. */
-export function report(reason, state) {
-    if (sent++ >= MOST) return;
+function send(reason, state) {
     const { pathname } = window.location;
     sendReport({ reason, path: pathname, age: performance.now(), device: device(), state, diary: diary() }).catch(
         (error) => console.error('Not reported:', error),
     );
+}
+
+/** Reports trouble. `state` is whatever is known about what was going on. */
+export function report(reason, state) {
+    if (sent++ < MOST) send(reason, state);
+}
+
+/** Tells how a dive went. Phones can't time their GPU, so how smooth it is there only shows on the phones themselves. */
+export function reportFlight(engine, flight) {
+    if (flights++ < FLIGHTS) send('flight', { ...flight, ...engine.describe() });
 }
 
 /**

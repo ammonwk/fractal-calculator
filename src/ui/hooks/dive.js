@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { restForDive } from '../../fractal.js';
 import { note } from '../../trouble/diary.js';
+import { reportFlight } from '../../trouble/report.js';
+import { did } from '../../usage.js';
 import { Signal, clamp } from '../parts.jsx';
 import { number, paused } from '../variables.js';
 
 export const RATES = [0.2, 4]; // octaves per second a dive can go
 const RATE = 1;
+const LONG = 10; // seconds of diving that say something about how smoothly it goes
 const GLIDE = 1100; // ms for a playing variable to come to rest when a dive starts
 
 /** Dives on and off. Returns {diving, rate, start, stop}, with `rate` a Signal to read and set. */
@@ -39,6 +42,7 @@ export function useDive(cameraRef, fractalRef, patch) {
         settleVariables();
         rate.set(RATE);
         cameraRef.current?.dive(RATE);
+        did('dived');
         setDiving(true);
     }, [cameraRef, rate, settleVariables]);
 
@@ -74,6 +78,10 @@ export function useDive(cameraRef, fractalRef, patch) {
     useEffect(() => {
         if (!diving) return undefined;
         note('dive');
+        const { engine } = cameraRef.current;
+        const { view, pace } = engine;
+        const equation = fractalRef.current.input;
+        const from = { zoom: view.zoom, at: performance.now(), ...pace.moved };
         const unsubscribe = rate.subscribe(() => cameraRef.current?.dive(rate.get()));
         // While diving, scrolling sets the pace instead of zooming.
         const wheel = (e) => {
@@ -84,10 +92,20 @@ export function useDive(cameraRef, fractalRef, patch) {
         window.addEventListener('wheel', wheel, { passive: false, capture: true });
         return () => {
             note('dive over');
+            const seconds = (performance.now() - from.at) / 1000;
+            if (seconds > LONG && !pace.timer) {
+                reportFlight(engine, {
+                    equation,
+                    seconds,
+                    octaves: view.zoom - from.zoom,
+                    frames: pace.moved.frames - from.frames,
+                    late: pace.moved.late - from.late,
+                });
+            }
             unsubscribe();
             window.removeEventListener('wheel', wheel, { capture: true });
         };
-    }, [diving, rate, cameraRef]);
+    }, [diving, rate, cameraRef, fractalRef]);
 
     return { diving, rate, start, stop };
 }
