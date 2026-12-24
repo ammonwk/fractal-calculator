@@ -1,14 +1,14 @@
-startup.code-workspace
 node_modules/
+dist/
+build/
+
+# passwords and keys
 dbConfig.json
 .env
-/test-results/
-/playwright-report/
-/blob-report/
-/playwright/.cache/
-dist/
-scanned_dir.txt
-scan_dir.py
 
 # made by service/generate-visitor-map.js
-service/visitor-map.html
+visitor-map.html
+
+# leftovers in my checkout
+scan_dir.py
+scanned_dir.txt

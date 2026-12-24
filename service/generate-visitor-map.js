@@ -73,7 +73,10 @@ const config = require('./dbConfig.json');
   <div class="stat">${resolved.toLocaleString()} located of ${visitors.length.toLocaleString()} unique IPs</div>
   <div class="stat">${cities.length} cities across ${countries.length} countries</div>
   <table>
-    ${countries.slice(0, 40).map((c, i) => `<tr><td class="rank">${i + 1}</td><td>${c.code}</td><td>${c.count}</td></tr>`).join('\n    ')}
+    ${countries
+        .slice(0, 40)
+        .map((c, i) => `<tr><td class="rank">${i + 1}</td><td>${c.code}</td><td>${c.count}</td></tr>`)
+        .join('\n    ')}
   </table>
 </div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>

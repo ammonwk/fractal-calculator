@@ -2,18 +2,26 @@
 // being worked out.
 import { Scout } from './scout.js';
 
-const ENOUGH = 900;                      // ms after which a few good candidates will do
+const ENOUGH = 900; // ms after which a few good candidates will do
 const channel = new MessageChannel();
-let scout = null, search = null, id = 0, since = 0;
+let scout = null;
+let search = null;
+let id = 0;
+let since = 0;
 
 channel.port1.onmessage = () => {
     if (!search) return;
     let plan = null;
     try {
         const { done, value } = search.next(performance.now() - since > ENOUGH);
-        if (!done) { channel.port2.postMessage(0); return; }
+        if (!done) {
+            channel.port2.postMessage(0);
+            return;
+        }
         if (value) plan = { x: value.x, y: value.y, P: value.P, zoom: value.zoom };
-    } catch (error) { console.error('The scout failed:', error); }
+    } catch (error) {
+        console.error('The scout failed:', error);
+    }
     search = null;
     self.postMessage({ id, plan });
 };

@@ -4,7 +4,8 @@
 // queries don't: they report, a few frames later, whether a draw touched any pixel. So every question
 // here is put as a draw that discards itself when the answer is no, and numbers are sent back one bit
 // per query.
-import { HEAD, STATUS } from './shaders.js';
+import { Program, drawInto, drawQuad, framebuffer, texture } from './gl.js';
+import { HEAD, QUAD_VERTEX, STATUS } from './shaders.js';
 
 /** Runs `prepare(k)` and one draw for each of `count` questions. */
 export function ask(gl, count, prepare) {
@@ -12,7 +13,7 @@ export function ask(gl, count, prepare) {
         prepare(k);
         const query = gl.createQuery();
         gl.beginQuery(gl.ANY_SAMPLES_PASSED, query);
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        drawQuad(gl);
         gl.endQuery(gl.ANY_SAMPLES_PASSED);
         return query;
     });
@@ -21,14 +22,31 @@ export function ask(gl, count, prepare) {
 /** The answers as booleans, or null if they aren't in yet. */
 export function answers(gl, queries) {
     if (!gl.getQueryParameter(queries[queries.length - 1], gl.QUERY_RESULT_AVAILABLE)) return null;
-    return queries.map((query) => { const yes = !!gl.getQueryParameter(query, gl.QUERY_RESULT); gl.deleteQuery(query); return yes; });
+    return queries.map((query) => {
+        const yes = !!gl.getQueryParameter(query, gl.QUERY_RESULT);
+        gl.deleteQuery(query);
+        return yes;
+    });
 }
 
 // What the scheduler wants to know about a finished tile, squeezed into STATS_BITS bits:
 //   0-5  2 log2 of the average iteration count      6-8  share of samples still undecided
 //   9-10 share that escaped only just before the limit    11  whether part of it is inside the set
 export const STATS_BITS = 12;
-export const SHARES = [0, 0.01, 0.04, 0.1, 0.2, 0.35, 0.6, 0.9];
+const OPEN = [0, 0.01, 0.04, 0.1, 0.2, 0.35, 0.6, 0.9];
+const LATE = [0, 0.012, 0.04, 0.1];
+
+/** What STATS_FRAGMENT packed: {mean, open, late, solid}. */
+export function unpackStats(bits) {
+    const v = bits.reduce((sum, bit, k) => sum | (bit << k), 0);
+    return {
+        mean: 2 ** (((v & 63) + 0.5) / 2),
+        open: OPEN[(v >> 6) & 7],
+        late: LATE[(v >> 9) & 3],
+        solid: v >> 11 > 0,
+    };
+}
+
 export const STATS_FRAGMENT = `${HEAD}${STATUS}
 uniform usampler2DArray u_values;
 uniform ivec4 u_at[64];       // x, y, layer, iteration limit
@@ -51,7 +69,7 @@ void main() {
 }`;
 // Draws something only where a tile holds detail finer than its samples. In smooth stretches the
 // distance estimate guarantees nothing is hiding between samples, so finer tiles can be skipped.
-export const DETAIL_FRAGMENT = `${HEAD}${STATUS}
+const DETAIL_FRAGMENT = `${HEAD}${STATUS}
 uniform usampler2DArray u_values;
 uniform ivec3 u_at;
 layout(location = 0) out uvec4 o;
@@ -79,3 +97,25 @@ void main() {
   if (((texelFetch(u_stats, ivec2(u_index, 0), 0).x >> u_bit) & 1u) == 0u) discard;
   o = uvec4(1);
 }`;
+
+const LARGEST = 256; // samples along the edge of the largest piece to ask about
+
+/** Asks whether pieces of a picture hold detail finer than its samples. */
+export class DetailProbe {
+    constructor(gl) {
+        this.gl = gl;
+        this.program = new Program(gl, QUAD_VERTEX, DETAIL_FRAGMENT);
+        this.fbo = framebuffer(gl, [{ tex: texture(gl, 'rgba32ui', LARGEST, LARGEST) }]); // only ever drawn to for the asking
+    }
+
+    ready() {
+        return this.program.ready();
+    }
+
+    /** One query per corner [x, y, layer], for the piece of `size` samples from there. */
+    ask(values, size, corners) {
+        drawInto(this.gl, this.fbo, LARGEST, LARGEST);
+        this.program.use({ u_values: values, u_rect: [-1, -1, (2 * size) / LARGEST, (2 * size) / LARGEST] });
+        return ask(this.gl, corners.length, (k) => this.program.set({ u_at: corners[k] }));
+    }
+}

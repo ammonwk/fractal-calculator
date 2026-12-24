@@ -1,7 +1,0 @@
-/* What every page needs. The fractals' own interface is in components/ui/ui.css. */
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
-
-html, body, #root { height: 100%; }
-body { margin: 0; background: #020203; overscroll-behavior: none; }

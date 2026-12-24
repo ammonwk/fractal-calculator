@@ -1,210 +1,388 @@
 // Uses the whole interface the way a visitor would, in Chrome, against a made-up server.
-//   npm run verify:ui
+//
+//   npm run verify:ui               everything
+//   npm run verify:ui -- sharing    only the sections named
 import { chromium } from 'playwright-core';
 import { createServer } from 'vite';
 
-const vite = await createServer({ server: { port: 0 }, logLevel: 'error' });
+const IDLE = 2500; // ms after which the controls step aside: see src/ui/hooks/idle.js
+const ID = 'a'.repeat(24);
+const PICTURE = [700, 420]; // a point on it, clear of any controls
+
+const vite = await createServer({ logLevel: 'error', server: { port: 0, proxy: {} } });
 await vite.listen();
-const URL_ = `http://localhost:${vite.httpServer.address().port}`;
-const b = await chromium.launch({ channel: 'chrome', args: ['--ignore-gpu-blocklist', '--enable-gpu', ...(process.platform === 'linux' ? ['--use-angle=gl-egl'] : [])] });
-const c = await b.newContext({ viewport: { width: 1280, height: 800 }, permissions: ['clipboard-read', 'clipboard-write'], acceptDownloads: true }), p = await c.newPage(), errs = [];
-p.on('pageerror', (e) => errs.push(String(e).slice(0, 300)));
-p.on('console', (m) => m.type() === 'error' && errs.push(m.text().slice(0, 200)));
+const url = `http://localhost:${vite.httpServer.address().port}`;
+const gl = process.platform === 'linux' ? ['--use-angle=gl-egl'] : [];
+const browser = await chromium.launch({ channel: 'chrome', args: ['--ignore-gpu-blocklist', '--enable-gpu', ...gl] });
+
 let failures = 0;
-let saved = null, fail = false;
-const ok = (name, good) => { if (!good) failures++; console.log(good ? '✓' : '✗', name); }, wait = (ms) => p.waitForTimeout(ms), ev = (f, a) => p.evaluate(f, a);
-// nothing here may reach a real server
-await p.route((url) => url.pathname.startsWith('/api/'), (r) => r.abort());
-await p.route('**/api/saveFractal', async (r) => { if (fail) return r.fulfill({ status: 500, json: { error: 'no' } }); saved = r.request().postDataJSON().encodedState; r.fulfill({ json: { id: 'aaaaaaaaaaaaaaaaaaaaaaaa' } }); });
-await p.route('**/api/loadFractal/aaaaaaaaaaaaaaaaaaaaaaaa', (r) => r.fulfill({ json: { encodedState: saved } }));
-await p.route('**/api/loadFractal/bad', (r) => r.fulfill({ status: 404, json: { error: 'gone' } }));
-await p.route('**/api/getFractalName', (r) => r.fulfill({ json: { name: 'Neon Reef' } }));
-await p.goto(URL_);
-await p.waitForSelector('.marble.ready');
-await wait(1500);
-const text = (s) => ev((s) => document.querySelector(s)?.innerText.replace(/\s+/g, ' ').trim(), s), zoom = () => ev(() => engine.view.zoom);
-// typing
-await p.click('.entry .mq-root-block');
-await p.keyboard.press('Control+a');
-await p.keyboard.type('z^3+c+k', { delay: 15 });
-await wait(200);
-await wait(3800);
-ok('nothing goes while the equation is being typed', await ev(() => !document.querySelector('.app').classList.contains('bare')));
-ok('unknown letter offers a slider', (await text('.offer')) === 'Add a slider for k');
-await p.click('.offer');
-await wait(400);
-ok('slider added, equation reads', !(await p.$('.offer')) && !(await p.$('.complaint')) && (await p.$$('.variable')).length === 2);
-await p.click('.variable:nth-child(2) .more');
-await wait(350);
-await p.click('.variable:nth-child(1) .more');
-await wait(350);
-await p.click('[aria-label="Remove a"]');
-await wait(200);
-ok('variable removed', (await p.$$('.variable')).length === 1);
-await p.fill('[aria-label="Value of k"]', '-0.25');
-await p.keyboard.press('Enter');
-ok('value typed', (await ev(() => engine.settings.params.k)) === -0.25);
-await p.focus('[aria-label="Value of k"]');
-await p.keyboard.press('ArrowUp');
-await wait(100);
-ok('arrow nudges it', (await ev(() => engine.settings.params.k)) === -0.24);
-await p.click('[aria-label="Play k"]');
-await wait(400);
-ok('plays', (await ev(() => engine.settings.params.k)) !== -0.24);
-await p.click('[aria-label="Pause k"]');
-await p.click('.entry .mq-root-block');
-await wait(400);
-await p.click('.examples button:nth-child(5)');
-await wait(1200);
-ok('example loads', (await ev(() => document.querySelector('.entry .mq-root-block').innerText.replace(/\s/g, '').slice(0, 3))) === 'cez');
-ok('and leaves the field', await ev(() => !document.activeElement.closest('.equation')));
-await p.click('.entry .mq-root-block');
-await wait(400);
-await p.click('.grid button[aria-label=delete]');
-ok('a key keeps the field', await ev(() => !!document.activeElement.closest('.equation')));
-await p.keyboard.press('Enter');
-ok('Enter leaves it', await ev(() => !document.activeElement.closest('.equation')));
-// palette
-await p.hover('.palette label:nth-child(12)');
-await wait(100);
-ok('pointing previews a palette', (await ev(() => engine.scheme)) === 11 && (await text('.panel h2 output')) === 'Orchid');
-await p.mouse.move(700, 500);
-await wait(100);
-ok('leaving puts it back', (await ev(() => engine.scheme)) === 0);
-await p.click('.palette label:nth-child(10)');
-await p.mouse.move(700, 500);
-await wait(100);
-ok('choosing keeps it', (await ev(() => engine.scheme)) === 9);
-// the space bar dives whatever was clicked last
-const dives = async (what, sel) => { await p.click(sel); await wait(700); const was = await ev(() => gestures.drive); await p.keyboard.press(' '); await wait(150); const d = await ev(() => gestures.drive); await p.keyboard.press('Escape'); await wait(100); ok('Space dives after clicking ' + what, was === 0 && d === 1); };
-await dives('a color', '.palette label:nth-child(11)');
-await dives('a kind', 'section > .segments label:nth-child(2)');
-await dives('the other kind', 'section > .segments label:nth-child(1)');
-await dives('fine tuning', '.toggle');
-await dives('a slider', '.setting .slider');
-await dives('home', '[aria-label="Show it whole"]');
-await p.keyboard.press('Tab');
-await ev(() => document.querySelector('.toggle').focus());
-await p.keyboard.press(' ');
-await wait(200);
-ok('but Tab and Space still press a button', (await ev(() => gestures.drive)) === 0 && (await p.getAttribute('.toggle', 'aria-expanded')) === 'false');
-// julia and back
-await p.goto(URL_);
-await p.waitForSelector('.marble.ready');
-await wait(1200);
-await p.click('[aria-label="Pause a"]');
-await p.mouse.move(700, 330);
-for (let i = 0; i < 12; i++) { await p.mouse.wheel(0, -120); await wait(30); } await wait(900);
-const base = await ev(() => [...engine.view.toDoubles(), engine.view.zoom]);
-await p.keyboard.press('j');
-await wait(1300);
-const c0 = await ev(() => engine.settings.c), z1 = await zoom();
-ok('Julia set of what was in the middle', Math.hypot(c0[0] - base[0], c0[1] - base[1]) < 2 ** -base[2] && z1 < 1);
-await p.focus('.chart');
-await p.keyboard.press('ArrowRight');
-await wait(200);
-ok('arrows move c', Math.abs((await ev(() => engine.settings.c[0])) - c0[0] - 0.002) < 1e-9);
-await p.keyboard.press('j');
-await wait(1300);
-const back = await ev(() => [...engine.view.toDoubles(), engine.view.zoom]);
-ok('and back to the same spot', back.every((v, i) => Math.abs(v - base[i]) < 1e-9));
-// share: the link must land on the same spot, whatever the window
-await p.keyboard.press('s');
-await wait(900);
-ok('share card has a link', (await p.inputValue('.share input')).endsWith('/share/aaaaaaaaaaaaaaaaaaaaaaaa'));
-await p.click('.share .main');
-await wait(100);
-ok('copied', (await ev(() => navigator.clipboard.readText())).endsWith('/share/aaaaaaaaaaaaaaaaaaaaaaaa') && (await text('.share .main')) === 'Copied');
-const middle = () => ev(async () => { const { plainSight } = await import('/src/components/FractalCanvas/sight.js'), { x, y } = plainSight(engine.canvas), [a, b] = engine.view.toDoubles(), k = 2 ** -engine.view.density; return [a + x * k, b - y * k, k]; });
-const m0 = await middle();
-await wait(3800);
-ok('an open card stays, and everything with it', !!(await p.$('.share')) && (await ev(() => !document.querySelector('.app').classList.contains('bare'))));
-await p.keyboard.press('Escape');
-await wait(200);
-ok('Escape closes it', !(await p.$('.share')));
-const q = await (await b.newContext({ viewport: { width: 420, height: 800 } })).newPage();
-await q.route('**/api/loadFractal/*', (r) => r.fulfill({ json: { encodedState: saved } }));
-await q.goto(URL_ + '/share/aaaaaaaaaaaaaaaaaaaaaaaa');
-await q.waitForSelector('.marble.ready');
-await q.waitForTimeout(900);
-const m1 = await q.evaluate(async () => { const { plainSight } = await import('/src/components/FractalCanvas/sight.js'), { x, y } = plainSight(engine.canvas), [a, b] = engine.view.toDoubles(), k = 2 ** -engine.view.density; return [a + x * k, b - y * k, k]; });
-ok('a share lands on the same spot on a narrow screen', Math.hypot(m0[0] - m1[0], m0[1] - m1[1]) < 2 * m0[2]);
-fail = true;
-await p.mouse.move(700, 330);
-await p.mouse.wheel(0, -100);
-await wait(600);
-await p.keyboard.press('s');
-await wait(500);
-ok('a failed share says so', (await text('.share p')).startsWith('The link couldn'));
-fail = false;
-await p.click('.share .main');
-await wait(700);
-ok('and can be retried', !!(await p.inputValue('.share input')));
-await p.keyboard.press('Escape');
-// picture
-const [d] = await Promise.all([p.waitForEvent('download'), p.keyboard.press('p')]);
-await wait(200);
-ok('saves a picture', d.suggestedFilename() === 'Neon Reef.png' && (await text('.toast')) === 'Saved as Neon Reef');
-// hide, home, dive
-await p.keyboard.press('h');
-await wait(900);
-ok('H hides everything', await ev(() => getComputedStyle(document.querySelector('.rail')).visibility === 'hidden' && getComputedStyle(document.querySelector('.panel')).visibility === 'hidden'));
-await p.keyboard.press('h');
-await p.keyboard.press('0');
-await wait(900);
-ok('0 shows it whole', Math.abs(await zoom()) < 1);
-await p.keyboard.press(' ');
-await wait(1200);
-const r0 = await ev(() => gestures.drive);
-await p.mouse.move(700, 400);
-await p.mouse.wheel(0, -300);
-await wait(200);
-ok('dives, and scrolling sets the speed', r0 === 1 && (await ev(() => gestures.drive)) > 1.3);
-// left alone, everything steps aside; the least thing brings it back
-const shown = () => ev(() => ['.panel', '.rail', '.depth'].map((sel) => getComputedStyle(document.querySelector(sel)).visibility).join()), ALL = 'visible,visible,visible', NONE = 'hidden,hidden,hidden';
-await wait(3800);
-ok('everything clears away once nobody moves', (await shown()) === NONE);
-await p.mouse.move(701, 401);
-await wait(300);
-ok('a pointer that only trembles changes nothing', (await shown()) === NONE);
-await p.mouse.move(720, 420);
-await wait(200);
-ok('moving it brings everything back at once', (await shown()) === ALL);
-await wait(3800);
-await p.mouse.wheel(0, -20);
-await wait(200);
-ok('so does scrolling', (await shown()) === ALL);
-await wait(3800);
-await p.keyboard.press('Shift');
-await wait(200);
-ok('and any key', (await shown()) === ALL);
-await p.mouse.move(700, 400);
-await p.mouse.down();
-await p.mouse.up();
-await wait(300);
-ok('a click stops it', (await ev(() => gestures.drive)) === 0 && !(await p.$('.depth.diving')));
-await p.mouse.move(1246, 370);
-// zoom buttons
-const z = await zoom();
-await p.click('[aria-label="Zoom in"]');
-await wait(700);
-const zz = await zoom();
-await p.hover('[aria-label="Zoom out"]');
-await p.mouse.down();
-await wait(900);
-await p.mouse.up();
-await wait(200);
-const held = await zoom();
-await wait(400);
-ok('zoom steps, and holds until let go', Math.abs(zz - z - 0.8) < 0.05 && held < zz - 0.6 && Math.abs((await zoom()) - held) < 0.1);
-await p.goto(URL_ + '/share/bad');
-await wait(1500);
-ok('a dead link says so and starts over', (await text('.toast')).startsWith('That fractal couldn') && new URL(p.url()).pathname === '/');
-await p.goto(URL_ + '/manage-fractals');
-await wait(500);
-ok('admin page still there', !!(await p.$('input[type=password]')));
-const surprises = errs.filter((e) => !/404|500|Error (loading|saving)/.test(e));         // those were asked for
-ok(`no errors along the way ${surprises.join(' | ')}`, !surprises.length);
-await b.close();
+function report(name, good) {
+    if (!good) failures++;
+    console.log(good ? '✓' : '✗', name);
+}
+
+/** Reports whether `test` comes true within a few seconds. */
+async function eventually(name, test, patience = 6000) {
+    const deadline = Date.now() + patience;
+    for (;;) {
+        const good = await test().catch(() => false);
+        if (good || Date.now() > deadline) {
+            report(name, good);
+            return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+}
+
+/** The server behind the page. Nothing may reach a real one. */
+class FakeServer {
+    constructor() {
+        this.saved = null;
+        this.failing = false;
+    }
+
+    async handle(route) {
+        const request = route.request();
+        const name = new URL(request.url()).pathname.replace('/api/', '');
+        if (name === 'saveFractal') {
+            if (this.failing) return route.fulfill({ status: 500, json: { error: 'no' } });
+            this.saved = request.postDataJSON().encodedState;
+            return route.fulfill({ json: { id: ID } });
+        }
+        if (name === `loadFractal/${ID}`) return route.fulfill({ json: { encodedState: this.saved } });
+        if (name === 'getFractalName') return route.fulfill({ json: { name: 'Neon Reef' } });
+        return route.fulfill({ status: 404, json: { error: 'gone' } });
+    }
+}
+
+const server = new FakeServer();
+const surprises = [];
+
+/** Opens the site in a window of its own. */
+async function visit(path = '/', viewport = { width: 1280, height: 800 }) {
+    const context = await browser.newContext({ viewport, permissions: ['clipboard-read', 'clipboard-write'] });
+    const page = await context.newPage();
+    page.setDefaultTimeout(15000);
+    page.on('pageerror', (error) => surprises.push(String(error)));
+    await page.route(
+        (u) => u.pathname.startsWith('/api/'),
+        (route) => server.handle(route),
+    );
+    await page.goto(url + path);
+    await page.waitForSelector('.marble.ready');
+    await page.waitForFunction(() => engine.presentable);
+    return page;
+}
+
+const textOf = (page, selector) => page.$eval(selector, (el) => el.innerText.replace(/\s+/g, ' ').trim());
+const isGone = async (page, selector) => !(await page.$(selector));
+const zoomOf = (page) => page.evaluate(() => engine.view.zoom);
+const speedOf = (page) => page.evaluate(() => gestures.drive);
+const variable = (page, name) => page.evaluate((n) => engine.settings.params[n], name);
+const bare = (page) => page.$eval('.app', (el) => el.classList.contains('bare'));
+/** What's in the middle of the part of the picture that can be seen. */
+const middle = (page) => page.evaluate(() => camera.framed().toDoubles());
+const distance = ([ax, ay], [bx, by]) => Math.hypot(ax - bx, ay - by);
+
+/** What sticks out of a container on either side, though it can't be scrolled to. */
+const sticksOut = (page, selector) =>
+    page.$eval(selector, (box) => {
+        const { left, right } = box.getBoundingClientRect();
+        const hidden = (el) => el.closest('.examples, .mq-editable-field') || !el.checkVisibility();
+        return [...box.querySelectorAll('*')]
+            .filter((el) => !hidden(el))
+            .map((el) => [el, el.getBoundingClientRect()])
+            .filter(([, r]) => r.width && (r.left < left - 1 || r.right > right + 1))
+            .map(([el]) => `${el.tagName} ${el.classList}`);
+    });
+
+const KIND = (n) => `section > .segments label:nth-child(${n})`;
+const COLOR = (n) => `.palette label:nth-child(${n})`;
+const EQUATION = '.entry .mq-root-block';
+
+async function zoomIn(page, notches = 12) {
+    await page.mouse.move(...PICTURE);
+    const before = await zoomOf(page);
+    for (let i = 0; i < notches; i++) await page.mouse.wheel(0, -120);
+    await page.waitForFunction((z) => engine.view.zoom > z && !gestures.pending, before);
+}
+
+const sections = {
+    async equation() {
+        const page = await visit();
+        await page.click(EQUATION);
+        await page.keyboard.press('Control+a');
+        await page.keyboard.type('z^3+c+k', { delay: 15 });
+        await eventually(
+            'an unknown letter offers a slider',
+            async () => (await textOf(page, '.offer')) === 'Add a slider for k',
+        );
+        await page.waitForTimeout(IDLE * 1.4);
+        report('nothing hides while someone is typing', !(await bare(page)));
+        await page.click('.offer');
+        await eventually(
+            'it reads what was typed',
+            async () => (await variable(page, 'k')) === 1 && (await isGone(page, '.complaint')),
+        );
+
+        await page.click(EQUATION);
+        await page.click('.examples button:nth-child(5)');
+        await eventually('an example loads', async () =>
+            (await textOf(page, EQUATION)).replace(/\s/g, '').startsWith('cez'),
+        );
+        const typing = () => page.evaluate(() => !!document.activeElement.closest('.equation'));
+        report('and leaves the field', !(await typing()));
+        await page.click(EQUATION);
+        await page.click('.grid button[aria-label=delete]');
+        report('a key keeps the field', await typing());
+        await page.keyboard.press('Enter');
+        report('Enter leaves it', !(await typing()));
+    },
+
+    async variables() {
+        const page = await visit();
+        await page.fill('[aria-label="Value of a"]', '-0.25');
+        await eventually('a value can be typed', async () => (await variable(page, 'a')) === -0.25);
+        await page.focus('[aria-label="Value of a"]');
+        await page.keyboard.press('ArrowUp');
+        await eventually('and nudged', async () => (await variable(page, 'a')) === -0.24);
+        await page.click('[aria-label="Play a"]');
+        await eventually('it plays', async () => (await variable(page, 'a')) !== -0.24);
+        await page.click('.variable .more');
+        await page.click('[aria-label="Remove a"]');
+        await eventually('and goes', () => isGone(page, '.variable'));
+    },
+
+    async colors() {
+        const page = await visit();
+        const scheme = () => page.evaluate(() => engine.look[0]);
+        await page.hover(COLOR(12));
+        await eventually('pointing at a palette previews it', async () => (await scheme()) === 'Orchid');
+        report('and names it', (await textOf(page, '.panel h2 output')) === 'Orchid');
+        await page.mouse.move(...PICTURE);
+        await eventually('leaving puts the old one back', async () => (await scheme()) === 'Rainbow');
+        await page.click(COLOR(10));
+        await page.mouse.move(...PICTURE);
+        await eventually('choosing keeps it', async () => (await scheme()) === 'Midnight Gold');
+    },
+
+    async julia() {
+        const page = await visit();
+        const c = () => page.evaluate(() => engine.settings.julia && engine.settings.c);
+        await page.click('[aria-label="Pause a"]');
+        await zoomIn(page);
+        const base = await middle(page);
+        await page.keyboard.press('j');
+        await eventually('it’s the Julia set of what was in the middle', async () => distance(await c(), base) < 1e-9);
+        await eventually('shown whole', async () => (await zoomOf(page)) < 1);
+        await page.focus('.chart');
+        await page.keyboard.press('ArrowRight');
+        await eventually('arrows move the point', async () => Math.abs((await c())[0] - base[0] - 0.002) < 1e-9);
+        await page.keyboard.press('j');
+        await eventually(
+            'the base fractal is where it was left',
+            async () => distance(await middle(page), base) < 1e-9,
+        );
+    },
+
+    async sharing() {
+        const page = await visit();
+        await page.click('[aria-label="Pause a"]');
+        await zoomIn(page);
+        await page.keyboard.press('s');
+        const link = () => page.inputValue('.share input');
+        await eventually('there’s a link', async () => (await link()).endsWith(`/share/${ID}`));
+        await page.click('.share .main');
+        await eventually('to copy', async () =>
+            (await page.evaluate(() => navigator.clipboard.readText())).endsWith(`/share/${ID}`),
+        );
+        await page.waitForTimeout(IDLE * 1.4);
+        report('an open card stays, and everything with it', !(await bare(page)));
+        await page.click('[aria-label="Share this spot"]');
+        await eventually('its button closes it', () => isGone(page, '.share'));
+
+        const phone = await visit(`/share/${ID}`, { width: 420, height: 800 });
+        const pixel = await phone.evaluate(() => 2 ** -engine.view.density);
+        report(
+            'it leads to the same spot on another screen',
+            distance(await middle(page), await middle(phone)) < pixel,
+        );
+
+        server.failing = true;
+        await zoomIn(page, 2);
+        await page.keyboard.press('s');
+        await eventually('a failure is admitted', async () =>
+            (await textOf(page, '.share p')).startsWith('The link couldn'),
+        );
+        server.failing = false;
+        await page.click('.share .main');
+        await eventually('and can be retried', async () => (await link()) !== '');
+        await page.keyboard.press('Escape');
+        await eventually('Escape closes it', () => isGone(page, '.share'));
+
+        const [download] = await Promise.all([page.waitForEvent('download'), page.keyboard.press('p')]);
+        report('pictures are saved under a name', download.suggestedFilename() === 'Neon Reef.png');
+        await eventually('and it says so', async () => (await textOf(page, '.toast')) === 'Saved as Neon Reef');
+    },
+
+    async keyboard() {
+        const page = await visit();
+        const last = {
+            'a color': COLOR(11),
+            'a kind': KIND(2),
+            'the other kind': KIND(1),
+            'fine tuning': '.toggle',
+            'a slider': '.setting .slider',
+            home: '[aria-label="Show it whole"]',
+        };
+        for (const [name, selector] of Object.entries(last)) {
+            await page.click(selector);
+            await page.keyboard.press(' ');
+            await eventually(`Space dives after clicking ${name}`, async () => (await speedOf(page)) === 1);
+            await page.keyboard.press('Escape');
+            await page.waitForFunction(() => gestures.drive === 0);
+        }
+        await page.focus('.toggle');
+        await page.keyboard.press(' ');
+        await eventually(
+            'but presses a button that Tab went to',
+            async () => (await page.getAttribute('.toggle', 'aria-expanded')) === 'false',
+        );
+        await zoomIn(page, 6);
+        await page.keyboard.press('0');
+        await eventually('0 shows it whole', async () => (await zoomOf(page)) < 1);
+    },
+
+    async diving() {
+        const page = await visit();
+        await page.click('[aria-label="Dive forever"]');
+        await eventually('it dives', async () => (await speedOf(page)) === 1 && (await zoomOf(page)) > 1, 15000);
+        await page.mouse.move(...PICTURE);
+        await page.mouse.wheel(0, -300);
+        await eventually('scrolling sets the speed', async () => (await speedOf(page)) > 1.3);
+        await page.mouse.down();
+        await page.mouse.up();
+        await eventually('a click on the picture stops it', async () => (await speedOf(page)) === 0);
+
+        const before = await zoomOf(page);
+        await page.click('[aria-label="Zoom out"]');
+        await eventually('zoom buttons take a step', async () => Math.abs((await zoomOf(page)) - before + 0.8) < 0.05);
+        await page.hover('[aria-label="Zoom in"]');
+        await page.mouse.down();
+        await eventually('and keep going while held', async () => (await speedOf(page)) > 1);
+        await page.mouse.up();
+        await eventually('until let go', async () => (await speedOf(page)) === 0);
+    },
+
+    async hiding() {
+        const page = await visit();
+        const everything = ['.panel', '.rail', '.depth'];
+        const visible = () =>
+            page.evaluate(
+                (all) => all.map((s) => getComputedStyle(document.querySelector(s)).visibility === 'visible'),
+                everything,
+            );
+        const shown = async () => (await visible()).every(Boolean);
+        const hidden = async () => !(await visible()).some(Boolean);
+        const rest = () => eventually('  everything steps aside once nobody moves', hidden, IDLE + 4000);
+        await page.mouse.move(...PICTURE);
+        await rest();
+        await page.mouse.move(PICTURE[0] + 1, PICTURE[1] + 1);
+        await page.waitForTimeout(200);
+        report('a pointer that only trembles changes nothing', await hidden());
+        await page.mouse.move(PICTURE[0] + 20, PICTURE[1]);
+        await eventually('moving it brings everything back', shown, 1000);
+        await rest();
+        await page.mouse.wheel(0, -20);
+        await eventually('so does scrolling', shown, 1000);
+        await rest();
+        await page.keyboard.press('Shift');
+        await eventually('and any key', shown, 1000);
+        await page.keyboard.press('h');
+        await eventually('H hides everything for good', hidden);
+        await page.mouse.move(...PICTURE);
+        await page.waitForTimeout(300);
+        report('whatever moves', await hidden());
+    },
+
+    /** On a desktop, on a phone held either way. */
+    async fitting() {
+        for (const [name, viewport] of Object.entries({
+            desktop: { width: 1280, height: 800 },
+            phone: { width: 375, height: 667 },
+            'phone on its side': { width: 667, height: 375 },
+        })) {
+            const page = await visit('/', viewport);
+            const out = [];
+            const look = async (selector) => {
+                await page.waitForSelector(selector);
+                out.push(...(await sticksOut(page, selector)));
+            };
+            if (name !== 'desktop') await page.click('.brand');
+            await page.click(KIND(2));
+            await page.click('.variable .more');
+            await page.click('.tuning .toggle');
+            await page.waitForTimeout(500);
+            await look('.panel.open');
+            await page.click('.panel header button');
+            await page.keyboard.press('s');
+            await look('.share .main');
+            await look('.share');
+            await page.keyboard.press('s');
+            await page.keyboard.press('?');
+            await look('.help[open]');
+            report(`everything fits on a ${name} ${[...new Set(out)].join(', ')}`, !out.length);
+        }
+    },
+
+    /** Browsers may take the GPU away at any time, and phones do. */
+    async losing() {
+        const page = await visit();
+        await zoomIn(page);
+        const before = { at: await middle(page), zoom: await zoomOf(page) };
+        const lose = async () => {
+            await page.evaluate(() => {
+                window.lost = engine;
+                engine.gl.getExtension('WEBGL_lose_context').loseContext();
+            });
+            await page.waitForFunction(() => engine !== window.lost && engine.presentable, null, { timeout: 6000 });
+        };
+        await lose();
+        report(
+            'a new canvas takes over at the same spot',
+            (await zoomOf(page)) === before.zoom && distance(await middle(page), before.at) < 1e-9,
+        );
+        await page.keyboard.press(' ');
+        await eventually('and can be flown', async () => (await zoomOf(page)) > before.zoom + 0.5);
+        await page.keyboard.press(' ');
+        await lose();
+        await lose();
+        await lose().catch(() => null);
+        await eventually('it gives up when that keeps happening, and says so', async () =>
+            (await textOf(page, '.failure')).startsWith('This is too much'),
+        );
+    },
+
+    async addresses() {
+        const page = await visit('/share/nowhere');
+        await eventually('a dead link says so', async () =>
+            (await textOf(page, '.toast')).startsWith('That fractal couldn'),
+        );
+        report('and starts over', new URL(page.url()).pathname === '/');
+        await page.goto(`${url}/manage-fractals`);
+        await eventually('the admin page asks for its password', async () => !!(await page.$('input[type=password]')));
+    },
+};
+
+const wanted = process.argv.slice(2);
+for (const [name, run] of Object.entries(sections)) {
+    if (wanted.length && !wanted.includes(name)) continue;
+    console.log(`\n${name}`);
+    await run().catch((error) => report(`${name} came to an end: ${error.message.split('\n')[0]}`, false));
+    await Promise.all(browser.contexts().map((context) => context.close()));
+}
+console.log();
+report(`no errors along the way ${surprises.join(' | ')}`, !surprises.length);
+await browser.close();
 await vite.close();
 process.exit(failures ? 1 : 0);

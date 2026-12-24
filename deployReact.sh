@@ -38,7 +38,7 @@ rm -rf build
 mkdir build
 trap 'rm -rf build' EXIT
 cp -r dist build/public
-cp service/index.js service/package.json service/package-lock.json service/dbConfig.json build
+cp service/{index.js,app.js,package.json,package-lock.json,dbConfig.json} build
 chmod 600 build/dbConfig.json
 
 printf "\n----> Copying to %s\n" "$hostname"
@@ -57,7 +57,7 @@ service=$1 port=$2
 . ~/.nvm/nvm.sh        # node, npm and pm2 are only on the path of interactive shells
 set -e
 cd ~/services
-(cd "$service.next" && npm ci --omit=dev --no-audit --no-fund < /dev/null && node --check index.js)
+(cd "$service.next" && npm ci --omit=dev --no-audit --no-fund < /dev/null && node --check index.js && node --check app.js)
 
 restart() {
     if pm2 describe "$service" > /dev/null 2>&1; then pm2 restart "$service" > /dev/null

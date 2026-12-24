@@ -1,10 +1,10 @@
 # JuliaScope: The Fractal Calculator
 
 [![Live Demo](https://img.shields.io/badge/demo-live-brightgreen)](https://juliascope.com)
-[![React](https://img.shields.io/badge/react-18.0-blue)](https://reactjs.org/)
+[![React](https://img.shields.io/badge/react-18-blue)](https://reactjs.org/)
 [![WebGL2](https://img.shields.io/badge/webgl-2.0-orange)](https://www.khronos.org/webgl/)
 
-JuliaScope is a high-performance web application for exploring and visualizing mathematical fractals in real-time. Users can input complex mathematical expressions in LaTeX format, which are dynamically compiled to GLSL shaders for GPU-accelerated rendering.
+JuliaScope is a graphing calculator for fractals. Type an equation the way you would write it, and it is compiled into a program for your graphics card and drawn as you watch, to any depth.
 
 ## [Visit the Site (juliascope.com)](https://www.juliascope.com/)
 
@@ -20,24 +20,33 @@ JuliaScope is a high-performance web application for exploring and visualizing m
 ## How it works
 
 ```
-src/engine/            the renderer; no React, no dependencies
-├─ formula.js          equation → deduplicated instruction graph
-├─ codegen.js          graph → GLSL, both direct and as differences
-├─ bigfixed.js, jets.js   the same graph in arbitrary precision, and its derivatives
-├─ orbit.js (+ worker) reference orbits and the table of jumps
-├─ shaders.js          iterate → measure → shade → compose
-├─ engine.js           tiles, scheduling, compositing
-├─ probes.js           asking the GPU questions without stalling
-├─ gestures.js         mouse, touch, keyboard
-├─ pilot.js            flies hands-off dives smoothly along the scouted route
-├─ scout.js            picks that route: previews the zoom into many points, off the main thread
-├─ field.js            escape counts on the CPU at any depth, for the scout
-└─ palettes.js         colour
-src/components/        the interface around it
-├─ FractalCanvas/      the picture: which part is in plain sight, crossfades between places
-└─ ui/                 what floats on it, styled in ui.css
-service/               Express + MongoDB, for saved fractals
+src/
+├─ main.jsx, address.js   which page the address asks for
+├─ fractal.js             what a fractal is, and how it is saved
+├─ api.js                 talking to the server
+├─ formula/               LaTeX in, a tree out
+├─ engine/                the renderer; no React, no dependencies
+├─ ui/                    everything around the picture
+└─ admin/                 which saved fractals the dice draw from
+service/                  Express and MongoDB, for saved fractals
+tests/                    everything that can be checked without a GPU
+tools/                    checks that need a real one
 ```
+
+Inside the engine, in the order a formula meets them:
+
+| | |
+|-|-|
+| `formula.js` | a tree becomes a deduplicated list of instructions |
+| `codegen.js`, `shaders.js` | those become GLSL, both as they are and as differences from a known orbit |
+| `bigfixed.js`, `jets.js` | the same instructions in arbitrary precision, and their derivatives |
+| `orbit.js`, `references.js` | the orbits that differences are taken from, worked out off the main thread |
+| `engine.js` | one frame after another; `pace.js` decides how much fits in one |
+| `tiles.js` | an endless sheet of samples at every scale, kept for as long as there is room |
+| `survey.js`, `refiner.js`, `live.js` | what is known about the tiles so far, making more of them, and drawing what never holds still |
+| `compositor.js`, `palettes.js` | tiles and colours become a picture |
+| `gestures.js`, `view.js` | hands on the picture, and where it is looking, exactly |
+| `pilot.js`, `scout.js`, `field.js` | ∞: flying smoothly, choosing where to, and looking ahead to find out |
 
 **Why the picture never shimmers.** Samples belong to an endless sheet of tiles fixed to the complex plane, like a map, not to the screen. Each one is computed once. Sliding just moves tiles that already exist, and colour depends only on a point's own iteration count, never on what else is in view.
 
@@ -45,52 +54,36 @@ service/               Express + MongoDB, for saved fractals
 
 **Why it's fast.** Where differences are small, thousands of iterations collapse into one precomputed quadratic step. Work is cut into slices sized to the frame. Smooth areas, where the distance estimate proves nothing is hiding, are never refined.
 
-## Tech Stack
+**What the interface goes by.** The picture is the loud part. Controls that stay are docked to an edge; only what comes and goes sits on top of the picture, and it grows out of whatever opened it. When nobody has moved for a moment, all of it steps aside, and any movement brings it back.
 
-- **Frontend**: React, WebGL2, Web Workers, TailwindCSS
-- **Backend**: Node.js, Express, MongoDB
-- **Infrastructure**: AWS EC2
-- **Build/Deploy**: Vite, PM2
+## Development
 
-## Local Development
+Needs Node 20 or newer.
 
-1. Clone the repository:
-```bash
-git clone https://github.com/yourusername/juliascope.git
-cd juliascope
-```
-
-2. Install dependencies:
 ```bash
 npm install
-```
-
-3. Set up environment variables:
-```bash
-cp .env.example .env
-# Configure MongoDB connection and other settings
-```
-
-4. Start development server:
-```bash
 npm run dev
 ```
 
-## Tests
+That is enough for everything but saving and sharing. For those, run the server as well. It needs a MongoDB and a `service/dbConfig.json` with `dbUsername`, `dbPassword`, `dbHostname`, `geminiKey` and `adminPassword`:
 
 ```bash
-npm test          # maths, parsing, saved fractals
-npm run verify    # drives the real GPU: samples against exact arithmetic, sliding, dives, the autopilot, heavy formulas
-npm run verify:ui # uses the whole interface in Chrome, against a made-up server
+cd service && npm install && node index.js
 ```
 
-`verify` needs Chrome installed.
+## Checks
 
-## Future Improvements
+```bash
+npm run lint
+npm test             # maths, parsing, saved fractals, the server
+npm run verify       # the renderer on a real GPU: samples against exact arithmetic, sliding, dives, heavy formulas
+npm run verify:ui    # the whole interface in Chrome, against a made-up server
+```
 
-- [ ] Community page for sharing fractals
-- [ ] Fractal generation techniques beyond iterating on imaginary equations
+The first two run on every pull request. The others need Chrome and a graphics card, and take the names of the parts to run: `npm run verify -- dive flight`.
+
+`deployReact.sh` builds the site and puts it live, or puts the old one back if the new one doesn't answer.
 
 ## License
 
-MIT © Ammon Kunzler
+MIT © Ammon Kunzler

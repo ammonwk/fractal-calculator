@@ -2,11 +2,17 @@
 // worth computing. An old reference stays correct while a new one is on its way, so a swap is never
 // visible.
 import { dataTexture } from './gl.js';
-import { toDouble } from './view.js';
+import { offset } from './view.js';
+
+const REACH = 6000; // furthest a reference may be from the centre of the view, in pixels
+const SPARE_BITS = 56; // precision it needs beyond that of a pixel
+const MOST_ITERATIONS = 4e6;
+const HURRY = 400; // ms an orbit for a changing formula is waited for before it's overtaken by a newer one
 
 export class References {
-    constructor(gl, onUpdate) {
+    constructor(gl, view, onUpdate) {
         this.gl = gl;
+        this.view = view;
         this.onUpdate = onUpdate;
         this.current = null;
         this.pending = null;
@@ -15,77 +21,129 @@ export class References {
         this.worker.onmessage = ({ data }) => this.receive(data);
     }
 
-    /** Distance from the view centre to a reference, in device pixels. */
-    static distance(ref, view) {
-        const P = Math.max(ref.P, view.P), up = (v, from) => v << BigInt(P - from);
-        return Math.hypot(
-            toDouble(up(view.x, view.P) - up(ref.x, ref.P), P, view.density),
-            toDouble(up(view.y, view.P) - up(ref.y, ref.P), P, view.density),
+    /** Whether a reference, finished or not, is right for the view as it is now. */
+    covers(ref, scene) {
+        return ref?.scene === scene && ref.P >= this.view.density + SPARE_BITS && this.distance(ref) < REACH;
+    }
+
+    distance(ref) {
+        return Math.hypot(...offset(this.view, ref, this.view.density));
+    }
+
+    /** The reference to draw this view with, or null while there is none. */
+    usable(scene) {
+        return this.covers(this.current, scene) ? this.current : null;
+    }
+
+    /** The same, asking for a better one when that's worth it. */
+    ensure(scene, maxIter) {
+        const usable = this.usable(scene);
+        if (!(usable && this.isFresh(usable, maxIter)) && !this.isComing(scene, maxIter)) this.request(scene, maxIter);
+        return usable;
+    }
+
+    /** Whether a new one wouldn't be any faster or more precise. */
+    isFresh(ref, maxIter) {
+        const { density, width, height } = this.view;
+        return (
+            density < ref.density + 5 &&
+            density > ref.density - 0.8 &&
+            this.distance(ref) < 0.6 * Math.max(width, height) &&
+            (ref.maxIter >= maxIter || ref.complete)
         );
     }
 
-    /** Can `ref` draw this view correctly? */
-    static covers(ref, scene, view) {
-        return !!ref && ref.scene === scene && ref.P >= view.density + 56 && References.distance(ref, view) < 6000;
+    /** Whether the one being computed is worth waiting for. */
+    isComing(scene, maxIter) {
+        const { pending } = this;
+        if (!pending) return false;
+        if (pending.scene !== scene) return pending.scene.live && performance.now() - pending.since < HURRY;
+        return this.covers(pending, scene) && (pending.maxIter >= maxIter || !!this.usable(scene));
     }
 
-    /** Would a new one be faster or more precise? */
-    static fresh(ref, scene, view, maxIter) {
-        return References.covers(ref, scene, view)
-            && view.density < ref.density + 5 && view.density > ref.density - 0.8
-            && References.distance(ref, view) < 0.6 * Math.max(view.width, view.height)
-            && (ref.maxIter >= maxIter || ref.complete);
-    }
-
-    /** Returns a usable reference or null, asking for a better one when needed. */
-    ensure(scene, view, maxIter) {
-        if (!References.fresh(this.current, scene, view, maxIter)) {
-            const p = this.pending;
-            if (!p || (p.scene !== scene ? !p.scene.live || performance.now() - p.since > 400 : !References.covers(p, scene, view) || (p.maxIter < maxIter && !References.covers(this.current, scene, view)))) this.request(scene, view, maxIter);
-        }
-        return References.covers(this.current, scene, view) ? this.current : null;
-    }
-
-    request(scene, view, maxIter) {
-        const v = view.copy();
-        v.fit();
-        const d = v.density, job = {
-            program: scene.program, P: v.P, cx: v.x, cy: v.y, radius: scene.radius,
-            maxIter: Math.min(4e6, Math.max(2048, 2 * maxIter)),
-            resolution: Math.ceil(d) + 40,
-            log2dc: Math.log2(Math.hypot(v.width, v.height) / 2) - d + 1.2,
+    request(scene, maxIter) {
+        const view = this.view.copy();
+        view.fit();
+        const { x, y, P, density, width, height } = view;
+        const job = {
+            program: scene.program,
+            radius: scene.radius,
+            P,
+            cx: x,
+            cy: y,
+            maxIter: Math.min(MOST_ITERATIONS, Math.max(2048, 2 * maxIter)),
+            resolution: Math.ceil(density) + 40,
+            log2dc: Math.log2(Math.hypot(width, height) / 2) - density + 1.2,
         };
-        this.pending = { id: ++this.id, scene, x: v.x, y: v.y, P: v.P, density: d, maxIter: job.maxIter, log2dc: job.log2dc, since: performance.now(), progress: 0 };
+        this.pending = {
+            id: ++this.id,
+            scene,
+            x,
+            y,
+            P,
+            density,
+            maxIter: job.maxIter,
+            log2dc: job.log2dc,
+            since: performance.now(),
+        };
         this.worker.postMessage({ id: this.id, job });
     }
 
-    receive({ id, result, progress, error }) {
-        const p = this.pending;
-        if (!p || id !== p.id) return;
-        if (progress) { p.progress = progress; this.onUpdate(); return; }
+    receive({ id, result, error }) {
+        const { pending } = this;
+        if (id !== pending?.id) return;
         this.pending = null;
-        if (error) { console.error('Reference orbit failed:', error); this.onUpdate(); return; }
-        const { gl } = this, { bla } = result, own = result.parts[1] || result.parts[0];
-        const path = (q) => [q.start, q.end, q.loop], offsets = new Int32Array(32);
-        bla.offsets.forEach((o, i) => { offsets[i] = o; });
-        const t = {
-            u_orbit: dataTexture(gl, result.orbit), u_rare: dataTexture(gl, result.rare),
-            u_coef: dataTexture(gl, bla.coef), u_square: dataTexture(gl, bla.square), u_meta: dataTexture(gl, bla.meta),
-            ...(result.ab ? { u_ab: dataTexture(gl, result.ab) } : {}),
-        };
-        const next = {
-            ...p, users: 1, textures: t, length: own.end - own.start, ms: performance.now() - p.since,
-            complete: result.parts.every((q) => q.escaped || q.loop >= 0),
-            top: bla.top,
-            uniforms: { ...t, u_off: offsets, u_from0: path(result.parts[0]), u_fromZ: path(own), u_first: [...result.orbit.subarray(0, 4)], u_ended: [+result.parts[0].escaped, +own.escaped] },
-        };
-        if (this.current) this.release(this.current);
-        this.current = next;
+        if (error) {
+            console.error('Reference orbit failed:', error);
+        } else {
+            this.release(this.current);
+            this.current = { ...pending, ...this.upload(result) };
+        }
         this.onUpdate();
     }
 
-    retain(ref) { ref.users++; return ref; }
-    release(ref) { if (ref && --ref.users === 0) Object.values(ref.textures).forEach((t) => this.gl.deleteTexture(t.tex)); }
+    /** Hands an orbit to the GPU, and says what shaders need to know about it. */
+    upload({ orbit, rare, ab, bla, parts }) {
+        const { gl } = this;
+        const [fromZero, own = fromZero] = parts;
+        const textures = {
+            u_orbit: dataTexture(gl, orbit),
+            u_rare: dataTexture(gl, rare),
+            u_coef: dataTexture(gl, bla.coef),
+            u_square: dataTexture(gl, bla.square),
+            u_meta: dataTexture(gl, bla.meta),
+        };
+        if (ab) textures.u_ab = dataTexture(gl, ab);
+        const path = ({ start, end, loop }) => [start, end, loop];
+        const offsets = new Int32Array(32);
+        offsets.set(bla.offsets);
+        return {
+            users: 1,
+            textures,
+            length: own.end - own.start,
+            complete: parts.every((q) => q.escaped || q.loop >= 0),
+            top: bla.top,
+            uniforms: {
+                ...textures,
+                u_off: offsets,
+                u_from0: path(fromZero),
+                u_fromZ: path(own),
+                u_first: [...orbit.subarray(0, 4)],
+                u_ended: [+fromZero.escaped, +own.escaped],
+            },
+        };
+    }
 
-    dispose() { this.worker.terminate(); }
+    retain(ref) {
+        ref.users++;
+        return ref;
+    }
+
+    release(ref) {
+        if (ref && --ref.users === 0) Object.values(ref.textures).forEach((t) => this.gl.deleteTexture(t.tex));
+    }
+
+    dispose() {
+        this.worker.terminate();
+    }
 }
