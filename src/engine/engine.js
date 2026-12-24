@@ -20,6 +20,9 @@ const DIRECT_LIMIT = 17;                 // finest level (samples 2^-17 apart) t
 const MEMORY = 'juliascope.speed.2';
 const LIVE_PIXELS = [1.4e6, 4e6];        // most pixels drawn per frame while a formula is changing: phones, others
 const AGES = 150;                        // ms after which work that isn't back means the GPU is in trouble
+// Slower than any graphics chip there is, in units per ms. Frames can be slow for reasons that aren't ours,
+// and then giving ourselves ever less to do makes nothing faster, only the picture coarser.
+const SLOWEST = { direct: 60, delta: 25, live: 60 };
 const FIRST_GRANT = { direct: 4000, delta: 1500, live: 300 };      // units per frame for a formula never seen before
 const AT_REST = 26;                      // ms of work per frame while nothing on screen is moving
 const remembered = () => { try { return JSON.parse(localStorage.getItem(MEMORY)) || {}; } catch { return {}; } };
@@ -89,7 +92,7 @@ export class Engine {
     /** A frame's work on one formula took about `ms`, waiting included. */
     judge(kind, scene, units, ms) {
         const grant = this.grant(kind, scene), prompt = Math.max(45, 3 * this.interval);
-        const next = ms < prompt ? Math.max(grant, units * Math.min(3, (1.5 * prompt) / ms)) : ms > 2 * prompt ? Math.max(FIRST_GRANT[kind] / 10, Math.min(grant, (units * prompt) / ms)) : grant;
+        const next = ms < prompt ? Math.max(grant, units * Math.min(3, (1.5 * prompt) / ms)) : ms > 2 * prompt ? Math.max(FIRST_GRANT[kind] / 4, Math.min(grant, (units * prompt) / ms)) : grant;
         if (next !== grant) this.granted.set(`${kind}|${scene.program.shape}`, Math.min(1e8, next));
     }
 
@@ -649,7 +652,7 @@ export class Engine {
         return queries.length >= 3 || fences.length >= 5 || (fences.length > 1 && fences.reduce((ms, f) => ms + f.expected, 0) > 1.5 * AT_REST);
     }
 
-    scaleRates(kinds, by) { for (const kind of kinds) this.rates[kind] = Math.min(1e5, Math.max(5, this.rates[kind] * by)); }
+    scaleRates(kinds, by) { for (const kind of kinds) this.rates[kind] = Math.min(1e5, Math.max(SLOWEST[kind], this.rates[kind] * by)); }
 
     readFences(now) {
         const { gl } = this;
