@@ -48,8 +48,15 @@ void main() {
   ivec3 p = u_at + ivec3(ivec2(gl_FragCoord.xy), 0);
   uvec2 v = texelFetch(u_values, p, 0).xy;
   uint st = v.x >> 28;
-  if ((st == ESCAPED || st == INSIDE) && texelFetch(u_values, p + ivec3(1, 0, 0), 0).x >> 28 == st && texelFetch(u_values, p + ivec3(0, 1, 0), 0).x >> 28 == st) {
-    if (st == INSIDE || float((v.y >> 10) & 2047u) / 48.0 - 14.0 < -3.0) discard;
+  uvec2 a = texelFetch(u_values, p + ivec3(1, 0, 0), 0).xy, b = texelFetch(u_values, p + ivec3(0, 1, 0), 0).xy;
+  if ((st == ESCAPED || st == INSIDE) && a.x >> 28 == st && b.x >> 28 == st) {
+    if (st == INSIDE) discard;
+    uint lm = (v.y >> 10) & 2047u;
+    float slope = lm == 0u ? 0.0 : exp2(float(lm) / 48.0 - 14.0), angle = float(v.y >> 21) / 2048.0 * 6.283185307;
+    // smooth means gentle, and the neighbours are where the slope says they should be
+    vec2 d = vec2(float(int(a.x) - int(v.x)), float(int(b.x) - int(v.x))) + vec2(float(a.y & 1023u) - float(v.y & 1023u), float(b.y & 1023u) - float(v.y & 1023u)) / 1024.0;
+    d = abs(d - slope * vec2(cos(angle), sin(angle)));
+    if (slope < 0.125 && max(d.x, d.y) < 0.012 + 0.25 * slope) discard;
   }
   o = uvec4(1);
 }`;
@@ -217,8 +224,8 @@ export class Engine {
      */
     setFormula(settings) {
         settings = { animating: false, ...settings };
-        const { ast, params, julia, c, iterations, cutoff, animating } = settings;
-        const same = this.settings && this.settings.ast === ast && this.settings.julia === julia && this.settings.cutoff === cutoff && this.settings.iterations === iterations;
+        const { ast, params, julia, c, iterations, cutoff, animating, legacyTan } = settings;
+        const same = this.settings && this.settings.ast === ast && this.settings.julia === julia && this.settings.cutoff === cutoff && this.settings.iterations === iterations && this.settings.legacyTan === legacyTan;
         const values = JSON.stringify([params, julia ? c : 0]);
         if (same && values === this.settingsValues && animating === this.settings.animating) return;
         const moving = same && values !== this.settingsValues;
@@ -228,20 +235,22 @@ export class Engine {
         if (moving) this.liveUntil = now + 250;
         const live = moving || animating;
         // integer exponents get exact repeated multiplication, but only once the value has settled
-        const program = compileFormula(ast, params, { specialize: !live, julia: julia ? c : null });
-        const radius = Math.max(1.01, Math.min(cutoff || 100, 1e9)), degree = program.degree;
-        const lnR = Math.log(radius);
+        const program = compileFormula(ast, params, { specialize: !live, julia: julia ? c : null, legacyTan });
+        const asked = Math.max(1.01, Math.min(cutoff || 100, 1e9)), degree = program.degree > 1.05 ? program.degree : 0;
+        // Low powers grow so slowly that the smooth count shows its seams unless they get further out.
+        const radius = degree && degree < 1.95 && asked >= 50 ? Math.max(asked, 1e6) : asked, lnR = Math.log(radius);
         this.next = {
             id: ++this.sceneId, program, radius, live, iterations: Math.max(1, iterations || 500), boost: 1,
-            smooth: { u_R2: radius * radius, u_lnR: lnR, u_logDegree: degree !== null && degree > 1.05 ? Math.log(degree) : 0 },
-            shift: 1 + Math.log2(Math.max(lnR, 0.05)),
+            smooth: { u_R2: radius * radius, u_lnR: lnR, u_logDegree: degree ? Math.log(degree) : 0 },
+            // keeps colours where they have always been, whatever the radius
+            shift: 1 + Math.log2(Math.max(Math.log(asked), 0.05)) + (degree ? Math.log(lnR / Math.log(asked)) / Math.log(degree) : 0),
             constants: new Float32Array(program.consts.flatMap((k) => k.value.map((v) => (Number.isFinite(v) ? v : 0)))),
         };
         if (!live) this.settleAt = 0; else this.settleAt = now + 300;
         this.wake();
     }
 
-    setView(x, y, zoom) { this.view.set(x, y, zoom); this.wake(); }
+    setView(x, y, zoom) { this.view.set(x, y, zoom); this.onView(); this.wake(); }
     setScheme(name) { this.scheme = Math.max(0, SCHEMES.indexOf(name)); this.shaded = null; this.wake(); }
     setRelief(v) { this.relief = v; this.shaded = null; this.wake(); }
     setQuality(v) { this.quality = v; this.wake(); }
@@ -743,7 +752,12 @@ export class Engine {
                 if (t.cap >= this.cap) { late += t.late; open += t.hard; }
             }
             if (means) scene.typical = sum / means;
-            if ((late > 0.01 * seen || open > 0.05 * seen) && this.maxIter() < 4e7 && !scene.live) { scene.boost *= 2; this.cap = this.maxIter(); }
+            // (unless the last raise already made no difference)
+            const share = open / Math.max(1, seen), futile = scene.raisedAt === this.L && share > 0.85 * scene.raisedShare;
+            if ((late > 0.01 * seen || (share > 0.05 && !futile)) && this.maxIter() < 4e7 && !scene.live) {
+                Object.assign(scene, { boost: scene.boost * 2, raisedAt: this.L, raisedShare: share });
+                this.cap = this.maxIter();
+            }
         }
         if (this.statsReads.length > 2 || !this.stats.ready() || !this.probe.ready()) return;
         const batch = this.statsQueue.splice(0, 32).filter((t) => t.slot >= 0);
@@ -1041,7 +1055,7 @@ export class Engine {
         for (const t of used) if (animated || t.stale || (!settled && t.unfinished)) {
             const s = this.slotAt(t.slot);
             if (!byLayer.has(s.layer)) byLayer.set(s.layer, []);
-            byLayer.get(s.layer).push([s.x, s.y, STORED, STORED, 2 ** (t.level.L - view.density), t.cap < this.cap || !(t.hard <= 0.06) ? 1 : 0]);
+            byLayer.get(s.layer).push([s.x, s.y, STORED, STORED, 2 ** (t.level.L - view.density), t.cap < this.cap || t.hard === undefined ? 1 : 0]);
             t.stale = false;
         }
         for (const [layer, rects] of byLayer) this.shadeRects(this.values, this.colorFbo[layer], layer, this.sheet, this.sheet, rects, scene, now);

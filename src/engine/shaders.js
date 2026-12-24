@@ -334,8 +334,8 @@ float slope(vec2 a, vec2 b) {   // a: next - here, b: previous - here; ignore a 
   if (a.y == 0.0) return -b.x;
   if (b.y == 0.0) return a.x;
   float p = a.x, q = -b.x;
-  if (abs(p) > 3.0 * abs(q) + 0.02) return q;
-  if (abs(q) > 3.0 * abs(p) + 0.02) return p;
+  if (abs(p) > 2.5 * abs(q) + 0.002) return q;
+  if (abs(q) > 2.5 * abs(p) + 0.002) return p;
   return 0.5 * (p + q);
 }
 void main() {
@@ -387,6 +387,8 @@ void main() {
     c = 0.25 * (tap(-h) + tap(vec2(h.x, -h.y)) + tap(vec2(-h.x, h.y)) + tap(h));
   }
   vec3 v = c.rgb / max(c.a, 1e-3);      // samples that aren't known yet are transparent
+  // enlarged tiles only speak for places they really know, rather than glowing past their edges
+  if (r < 0.9 && c.a < 0.999) c.a *= smoothstep(mix(0.5, 0.92, clamp(-0.2 * log2(r), 0.0, 1.0)), 1.0, c.a);
   if (u_screen) {
     v = mix(12.92 * v, 1.055 * pow(max(v, vec3(1e-6)), vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), v));
     // a hair of fixed noise hides the steps between 8-bit shades in very gradual gradients

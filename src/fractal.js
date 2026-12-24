@@ -24,8 +24,11 @@ export function savedView({ view, zoom, offset }) {
 
 const parsed = new Map();
 
-/** Reads a LaTeX formula. Throws an Error with a message meant for the person typing it. */
-export function readFormula(latex, variables = {}) {
+/** Whether a fractal was saved while tan was computed wrongly (see compileFormula). */
+const hasLegacyTan = ({ legacyTan, equation }) => legacyTan ?? /= \(temp_\d+\) \/ \(temp_\d+\);/.test(equation || '');
+
+/** Reads a LaTeX formula. `saved` is the fractal it came from, if it hasn't been edited since. Throws an Error with a message meant for the person typing it. */
+export function readFormula(latex, variables = {}, saved = null) {
     const names = Object.keys(variables), key = `${names.join()}|${latex}`;
     let ast = parsed.get(key);
     if (!ast) {
@@ -34,13 +37,14 @@ export function readFormula(latex, variables = {}) {
         parsed.set(key, ast);
     }
     const params = Object.fromEntries(names.map((n) => [n, Number.parseFloat(variables[n].value) || 0]));
-    compileFormula(ast, params);
-    return { ast, params };
+    const legacyTan = !!saved && saved.input === latex && hasLegacyTan(saved);
+    compileFormula(ast, params, { legacyTan });
+    return { ast, params, legacyTan };
 }
 
 /** Engine settings for a saved fractal's formula. */
 export function formulaSettings(fractal) {
-    const { ast, params } = readFormula(fractal.input, fractal.variables || {});
+    const reading = readFormula(fractal.input, fractal.variables || {}, fractal);
     const { x = 0, y = 0 } = fractal.juliaParam || {};
-    return { ast, params, julia: !!fractal.inJuliaSetMode, c: [Number(x), Number(y)], iterations: Number(fractal.iterations) || 500, cutoff: Number(fractal.cutoff) || 100 };
+    return { ...reading, julia: !!fractal.inJuliaSetMode, c: [Number(x), Number(y)], iterations: Number(fractal.iterations) || 500, cutoff: Number(fractal.cutoff) || 100 };
 }

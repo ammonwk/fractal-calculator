@@ -52,6 +52,7 @@ export function directCode(program) {
             case 'sub': e = `${a} - ${b}`; break;
             case 'mul': e = real(n.a) ? `${a}.x * ${b}` : `cmul(${a}, ${b})`; break;
             case 'div': e = `cdiv(${a}, ${b})`; break;
+            case 'part': e = `${a} / ${b}`; break;
             case 'neg': e = `-${a}`; break;
             case 'pow': e = `cpow(${a}, ${b})`; break;
             case 'abs': e = `vec2(mag(${a}), 0.0)`; break;
@@ -136,6 +137,7 @@ export function deltaCode(program) {
                 case 'sub': return `${a} - ${b}`;
                 case 'mul': return real(n.a) ? `${a}.x * ${b}` : `cmul(${a}, ${b})`;
                 case 'div': return `cdiv(${a}, ${b})`;
+                case 'part': return `${a} / ${b}`;
                 case 'neg': return `-${a}`;
                 case 'pow': return `cpow(${a}, ${b})`;
                 case 'abs': return `vec2(mag(${a}), 0.0)`;
@@ -164,6 +166,7 @@ export function deltaCode(program) {
                 case 'mul': { const e = whole(b); if (e === null) return by(val(b), d); if (d === null) return times(a, e); return `cmul(${val(a)}, ${e}) + cmul(${d}, ${val(b)} + ${s} * ${e})`; }
                 case 'sqr': return `cmul(${d}, 2.0 * ${val(a)} + ${x})`;
                 case 'div': { const e = whole(b); return `cdiv(${minus(d, e === null ? null : `cmul(${val(i)}, ${e})`)}, ${e === null ? val(b) : `${val(b)} + ${s} * ${e}`})`; }
+                case 'part': { const e = whole(b), q = e === null ? '' : ` + ${s} * ${e}`; return `(${minus(d, e === null ? null : `${val(i)} * ${e}`)}) / (${val(b)}${q})`; }
                 case 'exp': return `cmul(${val(i)}, cmul(${d}, phi1(${x})))`;
                 case 'sin': return `cmul(ccos(${val(a)} + 0.5 * ${x}), cmul(${d}, sinc(0.5 * ${x})))`;
                 case 'cos': return `-cmul(csin(${val(a)} + 0.5 * ${x}), cmul(${d}, sinc(0.5 * ${x})))`;

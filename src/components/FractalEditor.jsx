@@ -33,13 +33,13 @@ function FractalEditor({ initial, onLoadFractal }) {
     const lastGood = useRef(null);
     const { reading, error } = useMemo(() => {
         try {
-            lastGood.current = readFormula(input, variables);
+            lastGood.current = readFormula(input, variables, initial);
             return { reading: lastGood.current, error: null };
         } catch (e) {
             const missing = e.message.match(/^Invalid variable '([^']+)'/);
             return { reading: lastGood.current, error: missing ? { message: `No variable "${missing[1]}" has been declared.`, variableName: missing[1] } : { message: e.message } };
         }
-    }, [input, variables]);
+    }, [input, variables, initial]);
 
     const animating = Object.values(variables).some((v) => v.isPlaying);
     const formula = useMemo(() => reading && {
@@ -78,7 +78,7 @@ function FractalEditor({ initial, onLoadFractal }) {
         const { view } = engineRef.current, [x, y] = view.toDoubles();
         try {
             const id = await saveFractalState({
-                input, iterations, cutoff, colorScheme, relief, variables, juliaParam,
+                input, iterations, cutoff, colorScheme, relief, variables, juliaParam, legacyTan: reading.legacyTan,
                 inJuliaSetMode: isJuliaSet,
                 view: { ...view.toStrings(), zoom: view.zoom },
                 // readable by versions of the site from before deep zoom

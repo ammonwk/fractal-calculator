@@ -3,7 +3,7 @@
 // double-precision derivative pass. Anything that doesn't depend on z or c is folded into a
 // constant slot, so moving a variable slider changes a uniform instead of recompiling a shader.
 
-const NONANALYTIC = new Set(['abs', 'conj', 're', 'im']);
+const NONANALYTIC = new Set(['abs', 'conj', 're', 'im', 'part']);
 
 // ---- double-precision complex helpers ([re, im] pairs) ----
 export const C = {
@@ -41,15 +41,18 @@ const UNARY = {
     abs: (a) => [C.abs(a), 0], conj: (a) => [a[0], -a[1]], re: (a) => [a[0], 0], im: (a) => [a[1], 0],
     sqr: (a) => C.mul(a, a),
 };
-const BINARY = { add: C.add, sub: C.sub, mul: C.mul, div: C.div };
+// `part` divides real by real and imaginary by imaginary: see `legacyTan` below
+const BINARY = { add: C.add, sub: C.sub, mul: C.mul, div: C.div, part: (a, b) => [a[0] / b[0], a[1] / b[1]] };
 
 /**
  * Compile a syntax tree. `params` maps variable names to numbers. With `specialize`, exponents that
  * currently equal a small integer become exact repeated multiplication (faster and sharper); while a
  * variable is animating that would recompile on every whole number it passes, so callers turn it off.
  * For a Julia set pass `julia` = [x, y]: c becomes a constant and the pixel is the starting z.
+ * `legacyTan` repeats a mistake JuliaScope made in 2024, when tan divided sin by cos one component at
+ * a time, so that pictures saved back then still look the way they did.
  */
-export function compileFormula(ast, params = {}, { specialize = true, julia = null } = {}) {
+export function compileFormula(ast, params = {}, { specialize = true, julia = null, legacyTan = false } = {}) {
     const nodes = [];          // {op, a, b, dep: bit0 = z, bit1 = c, k: constant index}
     const consts = [];         // {value: [re, im], real}
     const seen = new Map();
@@ -136,7 +139,7 @@ export function compileFormula(ast, params = {}, { specialize = true, julia = nu
 
     const I = () => num(0, 1), one = () => num(1);
     const composite = {
-        tan: (x) => binary('div', unary('sin', x), unary('cos', x)),
+        tan: (x) => binary(legacyTan ? 'part' : 'div', unary('sin', x), unary('cos', x)),
         cot: (x) => binary('div', unary('cos', x), unary('sin', x)),
         sec: (x) => binary('div', one(), unary('cos', x)),
         csc: (x) => binary('div', one(), unary('sin', x)),
@@ -223,6 +226,7 @@ function analyze(p) {
             case 'neg': case 'abs': case 'conj': deg[i] = a; break;
             case 'add': case 'sub': deg[i] = a === null || b === null ? null : Math.max(a, b); break;
             case 'mul': deg[i] = a === null || b === null ? null : a + b; break;
+            case 'part': deg[i] = null; break;
             case 'div': deg[i] = a === null || b === null ? null : a - b; break;
             case 'sqr': deg[i] = a === null ? null : 2 * a; break;
             case 'sqrt': deg[i] = a === null ? null : a / 2; break;

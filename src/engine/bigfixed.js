@@ -226,6 +226,7 @@ const OPS = {
     neg: (_, a) => [-a[0], -a[1]],
     mul: (k, a, b) => k.mul(a, b),
     div: (k, a, b) => k.div(a, b),
+    part: (k, a, b) => [k.divr(a[0], b[0]), k.divr(a[1], b[1])],
     sqr: (k, a) => k.sqr(a),
     exp: (k, a) => k.exp(a), log: (k, a) => k.log(a), sin: (k, a) => k.sin(a), cos: (k, a) => k.cos(a),
     sqrt: (k, a) => k.sqrt(a), pow: (k, a, b) => k.pow(a, b),

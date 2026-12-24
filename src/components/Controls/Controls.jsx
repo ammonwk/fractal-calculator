@@ -93,7 +93,7 @@ function Controls({
     handleToggleChange,
     onLoadFractal
 }) {
-    const [isCollapsed, setIsCollapsed] = useState(false);
+    const [isCollapsed, setIsCollapsed] = useState(() => window.innerWidth < 640);      // on a phone the picture comes first
     const [isExpanded, setIsExpanded] = useState(false);
     const firstLatex = useRef(latexInput).current;
     const [tooltip, setTooltip] = useState({
