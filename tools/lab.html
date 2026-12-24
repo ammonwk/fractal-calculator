@@ -61,7 +61,7 @@ window.dive = async ({ x, y, speed, seconds, shots = 5, ...rest }) => {
         return sums;
     };
     const seen = [], { view } = engine, start = performance.now();
-    gestures.setDrive(speed, true);
+    gestures.setDrive(speed, [0, 0]);
     while (seen.length < shots) {
         await frame();
         if (performance.now() - start > (1000 * seconds * (seen.length + 1)) / shots) seen.push({ at: { x: view.x, y: view.y, P: view.P, zoom: view.zoom }, patches: patches() });

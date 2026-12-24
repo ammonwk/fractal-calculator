@@ -8,10 +8,8 @@ const SURE = 8;                          // octaves past its start for which a p
 const LEAD = 0.7;                        // octaves; a plan this late would need too sharp a turn
 
 export class Pilot {
-    /** `frame()` gives the visible part of the canvas: {x, y} of its middle and {w, h}, half its size. */
-    constructor(engine, frame) {
+    constructor(engine) {
         this.engine = engine;
-        this.frame = frame;
         this.id = 0;
         this.worker = new Worker(new URL('./scout.worker.js', import.meta.url), { type: 'module' });
         this.worker.onmessage = ({ data }) => this.receive(data);
@@ -45,7 +43,7 @@ export class Pilot {
 
     turn(course) {
         // from wherever a turn already under way has got to
-        this.before = this.at ? this.point(this.at) : this.point([this.frame().x, this.frame().y]);
+        this.before = this.point(this.at || [0, 0]);
         this.turned = 0;
         this.course = course;
     }
@@ -71,24 +69,24 @@ export class Pilot {
         return [toDouble(up(x, P) - up(view.x, view.P), Q, view.density), -toDouble(up(y, P) - up(view.y, view.P), Q, view.density)];
     }
 
-    ask(frame, rate) {
-        const { engine, course, scene, wish } = this, { view } = engine, half = view.height / 2, first = !course;
+    ask(rate) {
+        const { engine, course, scene, wish } = this, { view } = engine, aspect = view.width / view.height, first = !course;
         // far enough ahead for the answer to be back in time
         const soon = view.zoom + rate * Math.min(4, 1.4 * (this.took ?? 0.6)), zoom = first ? view.zoom : wish ? soon : Math.max(course.zoom + STRIDE, soon);
         // with no course to keep to, or only a rough idea of one, look further around
-        const from = course || this.point([frame.x, frame.y]), reach = first || wish ? 0.8 : REACH;
+        const from = course || this.point([0, 0]), reach = first || wish ? 0.8 : REACH;
         this.asked = { id: ++this.id, since: performance.now() };
         this.triedAt = view.zoom;
         this.wish = 0;
         this.worker.postMessage({
             id: this.id, x: from.x, y: from.y, P: from.P, zoom, stride: STRIDE, quick: first || wish > 0,
-            reach: [(reach * frame.w) / half, (reach * frame.h) / half], extent: Math.sqrt(frame.w * frame.h) / half,
+            reach: [reach * aspect, reach], extent: Math.sqrt(aspect),
             ...(this.briefed ? {} : { begin: { program: scene.program, radius: scene.radius } }),
         });
         this.briefed = true;
     }
 
-    navigate(frame, rate) {
+    navigate(rate) {
         const { engine } = this, { zoom } = engine.view;
         if (this.scene !== engine.scene) { this.begin(); this.scene = engine.scene; this.briefed = false; }
         if (this.next && zoom >= this.next.zoom - 0.02) {
@@ -97,14 +95,14 @@ export class Pilot {
         }
         // someone pointing has to hold still for a moment before it's worth planning for
         const still = this.wish && performance.now() - this.wish > 120;
-        if (!this.asked && (still || (!this.wish && !this.next && (!this.lost || Math.abs(zoom - this.triedAt) > 0.5)))) this.ask(frame, rate);
+        if (!this.asked && (still || (!this.wish && !this.next && (!this.lost || Math.abs(zoom - this.triedAt) > 0.5)))) this.ask(rate);
     }
 
     /** Moves the view for one frame of a dive at `rate` octaves per second. Returns the octaves zoomed. */
     step(dt, rate) {
-        const { engine } = this, { view } = engine, seconds = dt / 1000, frame = this.frame();
+        const { engine } = this, { view } = engine, seconds = dt / 1000;
         // a formula that is still changing can't be scouted
-        if (engine.scene && !engine.scene.live && !engine.next) this.navigate(frame, rate);
+        if (engine.scene && !engine.scene.live && !engine.next) this.navigate(rate);
         else if (this.scene) this.begin();
         const sure = this.course ? this.course.zoom + STRIDE + SURE - view.zoom : 0;
         if (this.lost && sure < 0.5) this.course = null;
@@ -122,12 +120,11 @@ export class Pilot {
             const to = this.locate(this.course);
             return t < 1 ? this.locate(this.before).map((v, i) => v + (to[i] - v) * t) : to;
         };
-        const at = this.course ? aim() : [frame.x, frame.y], pull = ((1 / lag - grow) ** 2 * lag) / 4, ease = 1 - Math.exp(-seconds / lag);
-        const off = [at[0] - frame.x, at[1] - frame.y];
+        const off = this.course ? aim() : [0, 0], pull = ((1 / lag - grow) ** 2 * lag) / 4, ease = 1 - Math.exp(-seconds / lag);
         this.drift = this.drift.map((v, i) => v + (-(grow + pull) * off[i] - v) * ease);
-        view.zoomAt(frame.x, frame.y, this.speed * seconds);
+        view.zoomAt(0, 0, this.speed * seconds);
         view.pan(this.drift[0] * seconds, this.drift[1] * seconds);
-        this.at = this.course ? aim() : at;
+        this.at = this.course ? aim() : [0, 0];
         return this.speed * seconds;
     }
 

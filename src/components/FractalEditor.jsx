@@ -10,7 +10,7 @@ import Tools, { toggleFullscreen } from './ui/Tools.jsx';
 import { paintMarbles } from './ui/marbles.js';
 import { savePicture, thumbnail } from './ui/picture.js';
 import { Signal, Toast, clamp, useMedia } from './ui/parts.jsx';
-import { useQuiet } from './ui/quiet.js';
+import { useIdle } from './ui/idle.js';
 import { readFormula, restForDive, restored, savedView } from '../fractal.js';
 import { NEW_VARIABLE, advance, number } from '../variables.js';
 import './ui/ui.css';
@@ -52,7 +52,7 @@ function FractalEditor({ fractal, loading, problem, onRandom }) {
     const scheme = preview || state.colorScheme;
 
     const narrow = useMedia('(max-width: 700px)'), low = useMedia('(max-height: 520px)'), touch = useMedia('(hover: none)');
-    const compact = narrow || low, sheet = narrow && !low;
+    const compact = narrow || low;
     const [open, setOpen] = useState(() => !compact);    // on a phone the picture comes first
     const [hidden, setHidden] = useState(false);
     const [diving, setDiving] = useState(false);
@@ -61,8 +61,8 @@ function FractalEditor({ fractal, loading, problem, onRandom }) {
     const [saving, setSaving] = useState(false);
     const [note, setNote] = useState(null);
     const [depth] = useState(() => new Signal(0)), [rate] = useState(() => new Signal(DIVE_RATE));
-    const hint = useZoomHint(depth), quiet = useQuiet(diving);
-    const bare = hidden || quiet;
+    const hint = useZoomHint(depth);
+    const idle = useIdle(!!share || helping || (narrow && open)), bare = hidden || idle;
 
     const engineRef = useRef(null), gesturesRef = useRef(null), veilRef = useRef(null), shareRef = useRef(null);
     const views = useRef({});                            // where the other kind of fractal was left
@@ -150,8 +150,8 @@ function FractalEditor({ fractal, loading, problem, onRandom }) {
         rate.set(DIVE_RATE);
         gesturesRef.current?.setDrive(DIVE_RATE);
         setDiving(true);
-        if (sheet) setOpen(false);
-    }, [diving, stopDive, settleVariables, rate, sheet]);
+        if (narrow) setOpen(false);
+    }, [diving, stopDive, settleVariables, rate, narrow]);
     useEffect(() => {
         if (!diving) return undefined;
         const off = rate.subscribe(() => gesturesRef.current?.setDrive(rate.get()));
@@ -171,7 +171,7 @@ function FractalEditor({ fractal, loading, problem, onRandom }) {
         const now = plainSight(engine.canvas), before = sight.current;
         sight.current = now;
         if (before) gesturesRef.current.shift(now.x - before.x, now.y - before.y);
-    }, [open, sheet, diving]);
+    }, [open, narrow, diving]);
 
     // ---- what to look at ----
 
@@ -203,6 +203,7 @@ function FractalEditor({ fractal, loading, problem, onRandom }) {
     const tryExample = useCallback((latex) => {
         stopDive();
         views.current = {};
+        document.activeElement?.blur();              // that's what they wanted, so out of the way
         veilRef.current?.crossfade(() => { patch({ input: latex, julia: false }); goTo(null, false); });
     }, [patch, stopDive, goTo]);
 
@@ -259,6 +260,9 @@ function FractalEditor({ fractal, loading, problem, onRandom }) {
     const hushed = useCallback(() => setNote(null), []);
     useEffect(() => { if (problem) setNote({ ...problem, problem: true }); }, [problem]);
 
+    /** The middle of what's in plain sight, in canvas pixels. */
+    const middle = () => { const { x, y } = plainSight(engineRef.current.canvas); return [x, y]; };
+
     // ---- keyboard ----
 
     const keys = useRef(null);
@@ -282,23 +286,22 @@ function FractalEditor({ fractal, loading, problem, onRandom }) {
         return () => { window.removeEventListener('keydown', press); window.removeEventListener('click', clicked); };
     }, []);
 
-    const beside = open && !sheet && !bare;
     return (
-        <div className={`app ${bare ? 'bare' : ''} ${diving ? 'diving' : ''} ${beside ? 'beside' : ''} ${compact ? 'compact' : ''} ${sheet && open ? 'covered' : ''}`}>
+        <div className={`app ${bare ? 'bare' : ''} ${diving ? 'diving' : ''} ${compact ? 'compact' : ''} ${narrow ? 'narrow' : 'wide'} ${open ? 'opened' : ''}`}>
             <FractalCanvas
                 formula={formula} initialView={startView(fractal)} colorScheme={scheme} relief={relief} quality={0.5 + (quality / 100) * 0.72}
                 onReady={handleReady} onView={handleView} onGrab={() => { stopDive(); if (touch) setHidden(false); }}
             />
             {!open && <Brand scheme={scheme} latex={reading?.input ?? input} onOpen={() => setOpen(true)} />}
             <Panel
-                open={open && !bare} covers={open && !bare} sheet={sheet} onClose={() => setOpen(false)} scheme={scheme}
+                open={open} sheet={narrow} onClose={() => setOpen(false)} scheme={scheme}
                 state={state} reading={reading} error={error} quality={quality} onQuality={setQuality} onPatch={onPatch} onPreview={setPreview}
                 onKind={setKind} onExample={tryExample} onVariable={setVariable} onVariableDelete={deleteVariable} onNewVariable={addVariable}
             />
             <Tools
-                dock={compact} diving={diving} loading={loading} saving={saving} sharing={!!share} shareRef={shareRef}
-                onDive={toggleDive} onHold={(way) => { stopDive(); gesturesRef.current?.setDrive(way * HOLD_RATE); }} onRelease={() => gesturesRef.current?.setDrive(0)}
-                onZoom={(way) => { stopDive(); const at = plainSight(engineRef.current.canvas); gesturesRef.current.zoom(way * 0.8, [at.x, at.y]); }}
+                dock={narrow} touch={touch} diving={diving} loading={loading} saving={saving} sharing={!!share} shareRef={shareRef}
+                onDive={toggleDive} onHold={(way) => { stopDive(); gesturesRef.current.setDrive(way * HOLD_RATE, middle()); }} onRelease={() => gesturesRef.current?.setDrive(0)}
+                onZoom={(way) => { stopDive(); gesturesRef.current.zoom(way * 0.8, middle()); }}
                 onHome={showWhole} onRandom={onRandom} onShare={toggleShare} onSave={save} onHelp={() => setHelping(true)} onControls={() => setOpen(true)}
             />
             <Depth depth={depth} rate={rate} diving={diving} touch={touch} hint={hint} engineRef={engineRef} onStop={stopDive} />

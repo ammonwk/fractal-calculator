@@ -10,8 +10,7 @@ const MIN_ZOOM = -6;
 const NUDGE = 24;               // CSS pixels the mouse has to move for a dive to turn that way
 
 export class Gestures {
-    /** `frame` tells which part of the canvas is in plain sight (see Pilot); all of it by default. */
-    constructor(engine, element, frame = () => ({ x: 0, y: 0, w: engine.view.width / 2, h: engine.view.height / 2 })) {
+    constructor(engine, element) {
         this.engine = engine;
         this.element = element;
         this.pointers = new Map();
@@ -21,7 +20,7 @@ export class Gestures {
         this.velocity = [0, 0];          // device pixels per ms
         this.slide = [0, 0];             // device pixels still to go of a move asked for by the page
         this.drive = 0;                  // octaves per second of continuous zoom
-        this.frame = frame;
+        this.target = null;              // where a continuous zoom goes straight to, if it doesn't pick its own way
         this.pilot = null;               // flies continuous zooms in, once there has been one
         this.listeners = [];
         engine.motion = (dt) => this.step(dt);
@@ -56,11 +55,11 @@ export class Gestures {
 
     stop() { this.pending = 0; this.velocity = [0, 0]; this.slide = [0, 0]; }
 
-    /** Zoom continuously at `rate` octaves per second; 0 stops. Inwards it picks its own way, unless told to go `straight`. */
-    setDrive(rate, straight = false) {
-        if (rate > 0 && !(this.drive > 0) && !straight) { this.pilot ||= new Pilot(this.engine, this.frame); this.pilot.begin(); this.rest = this.cursor; }
+    /** Zoom continuously at `rate` octaves per second; 0 stops. It goes straight at `target`, or inwards without one, picks its own way. */
+    setDrive(rate, target = null) {
+        if (rate > 0 && !(this.drive > 0) && !target) { this.pilot ||= new Pilot(this.engine); this.pilot.begin(); this.rest = this.cursor; }
         this.drive = rate;
-        this.straight = straight;
+        this.target = target;
         this.engine.wake();
     }
 
@@ -87,7 +86,7 @@ export class Gestures {
         this.cursor = at;
         if (!before) {
             // pointing somewhere during a dive turns it that way
-            if (this.drive > 0 && !this.straight && e.pointerType === 'mouse' && Math.hypot(at[0] - (this.rest?.[0] ?? 1e9), at[1] - (this.rest?.[1] ?? 1e9)) > NUDGE * this.engine.ratio) {
+            if (this.drive > 0 && !this.target && e.pointerType === 'mouse' && Math.hypot(at[0] - (this.rest?.[0] ?? 1e9), at[1] - (this.rest?.[1] ?? 1e9)) > NUDGE * this.engine.ratio) {
                 if (this.rest) this.pilot.steer(at);
                 this.rest = at;
             }
@@ -158,14 +157,14 @@ export class Gestures {
             const lag = Math.max(0, (engine.blur || 0) - 0.7), pace = 1 / (1 + 2.5 * lag * lag);
             this.pace = (this.pace ?? 1) + (pace - (this.pace ?? 1)) * (1 - Math.exp(-dt / 250));
             const rate = this.drive * this.pace;
-            if (rate > 0 && !this.straight) {
+            if (rate > 0 && !this.target) {
                 zoomed += this.pilot.step(dt, rate);
                 this.anchor = this.pilot.at || [0, 0];
                 moved = true;
             } else {
-                const { x, y } = this.frame(), part = (rate * dt) / 1000;
-                this.applyZoom(part, [x, y]);
-                this.anchor = [x, y];
+                const part = (rate * dt) / 1000;
+                this.anchor = this.target || [0, 0];
+                this.applyZoom(part, this.anchor);
                 zoomed += part;
             }
         }

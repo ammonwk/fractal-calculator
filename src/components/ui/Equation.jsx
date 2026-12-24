@@ -18,7 +18,7 @@ const KEYS = [
 ];
 const EXAMPLES = ['z^2+c', 'z^3+c', 'c\\cos\\left(z\\right)', '\\overline{z}^2+c', 'ce^z', 'z^2+c^2-\\frac{1}{c}', '\\sin\\left(z^2+c\\right)'];
 // (a + or - leaves an exponent, so that z^2+c comes out the way it's typed)
-const CONFIG = { autoCommands: 'pi sqrt phi', spaceBehavesLikeTab: true, charsThatBreakOutOfSupSub: '+-' };
+const CONFIG = { autoCommands: 'pi sqrt phi', spaceBehavesLikeTab: true, charsThatBreakOutOfSupSub: '+-', handlers: { enter: (f) => f.blur() } };
 
 /** An equation to look at. */
 export const Formula = memo(({ latex }) => <StaticMathField className="formula">{latex}</StaticMathField>);

@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Engine } from '../../engine/engine.js';
 import { Gestures } from '../../engine/gestures.js';
-import { easedSight, plainSight, wholeView } from './sight.js';
+import { plainSight, wholeView } from './sight.js';
 import { Veil } from './veil.js';
 
 /**
@@ -39,7 +39,7 @@ function FractalCanvas({ formula, initialView, colorScheme, relief, quality, onR
             setFailure('JuliaScope needs WebGL2, which this browser doesn’t offer.');
             return undefined;
         }
-        const gestures = new Gestures(engine, canvas, easedSight(canvas)), veil = new Veil(engine, veilRef.current);
+        const gestures = new Gestures(engine, canvas), veil = new Veil(engine, veilRef.current);
         const view = lastView.current || wholeView(canvas, formula?.julia);
         engine.setView(view.x, view.y, view.zoom);
         if (view.framed) { const { x, y } = plainSight(canvas); engine.view.pan(x, y); }
