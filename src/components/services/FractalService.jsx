@@ -1,37 +1,19 @@
-// services/FractalService.js
 import { encodeFractal, decodeFractal } from '../../utils/encoding';
 
+async function ask(url, options) {
+    const response = await fetch(url, options), data = await response.json();
+    if (!response.ok) throw new Error(data.error || `${url} failed`);
+    return data;
+}
+
 export async function saveFractalState(fractalState) {
-    const encodedState = encodeFractal(fractalState);
-
-    const url = '/api/saveFractal';
-    console.log(`Request URL (saveFractalState): ${url}`);
-
-    const response = await fetch(url, {
-        method: 'POST',
-        headers: {
-            'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ encodedState }),
-    });
-
-    const data = await response.json();
-    if (!response.ok) {
-        throw new Error(data.error || 'Failed to save fractal');
-    }
-
-    return data.id;
+    const body = JSON.stringify({ encodedState: encodeFractal(fractalState) });
+    return (await ask('/api/saveFractal', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body })).id;
 }
 
 export async function fetchFractalById(id) {
-    const url = `/api/loadFractal/${id}`;
-    console.log(`Request URL (fetchFractalById): ${url}`);
-
-    const response = await fetch(url);
-    const data = await response.json();
-    if (!response.ok) {
-        throw new Error(data.error || 'Failed to load fractal');
-    }
-
-    return decodeFractal(data.encodedState);
+    return decodeFractal((await ask(`/api/loadFractal/${id}`)).encodedState);
 }
+
+/** The id of a fractal from the pool of good ones. */
+export async function fetchRandomId() { return (await ask('/api/randomFractal')).id; }

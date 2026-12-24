@@ -12,8 +12,7 @@ module.exports = {
         'brand-dark': '#1a1a2e',
       },
       fontFamily: {
-        // Customize your fonts here
-        sans: ['Poppins', 'Lato'], // Using Inter as the default sans-serif font
+        sans: ['Hanken Grotesk Variable', 'system-ui', 'sans-serif'],
       },
       boxShadow: {
         // Add custom shadows

@@ -5,6 +5,7 @@ import { Pilot } from './pilot.js';
 const WHEEL = 0.0032;            // octaves per pixel of wheel travel
 const EASE = 75;                 // ms for a zoom to cover most of its remaining distance
 const GLIDE = 320;               // ms for a flick to slow down
+const SLIDE = 110;               // ms for a move asked for by the page to cover most of its distance
 const MIN_ZOOM = -6;
 const NUDGE = 24;               // CSS pixels the mouse has to move for a dive to turn that way
 
@@ -18,6 +19,7 @@ export class Gestures {
         this.pending = 0;                // octaves still to zoom
         this.anchor = [0, 0];
         this.velocity = [0, 0];          // device pixels per ms
+        this.slide = [0, 0];             // device pixels still to go of a move asked for by the page
         this.drive = 0;                  // octaves per second of continuous zoom
         this.frame = frame;
         this.pilot = null;               // flies continuous zooms in, once there has been one
@@ -49,7 +51,10 @@ export class Gestures {
         this.engine.wake();
     }
 
-    stop() { this.pending = 0; this.velocity = [0, 0]; }
+    /** Move the picture by (dx, dy) device pixels, smoothly. */
+    shift(dx, dy) { this.slide = [this.slide[0] + dx, this.slide[1] + dy]; this.engine.wake(); }
+
+    stop() { this.pending = 0; this.velocity = [0, 0]; this.slide = [0, 0]; }
 
     /** Zoom continuously at `rate` octaves per second; 0 stops. Inwards it picks its own way, unless told to go `straight`. */
     setDrive(rate, straight = false) {
@@ -169,6 +174,12 @@ export class Gestures {
             engine.view.pan(this.velocity[0] * reach, this.velocity[1] * reach);
             this.velocity = this.velocity.map((v) => v * decay);
             if (Math.hypot(...this.velocity) < 0.01) this.velocity = [0, 0];
+            moved = true;
+        }
+        if (this.slide[0] || this.slide[1]) {
+            const part = Math.hypot(...this.slide) < 0.3 ? 1 : 1 - Math.exp(-dt / SLIDE), by = this.slide.map((v) => v * part);
+            engine.view.pan(...by);
+            this.slide = this.slide.map((v, i) => v - by[i]);
             moved = true;
         }
         engine.zoomSpeed += ((zoomed / dt) * 1000 - engine.zoomSpeed) * (1 - Math.exp(-dt / 120));
