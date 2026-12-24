@@ -34,7 +34,7 @@ function RightSideBar({ onShare, onCapture, onResetView, onZoom, onDive, diving,
         e.preventDefault();
         hold.current.active = false;
         clearTimeout(hold.current.timer);
-        hold.current.timer = setTimeout(() => { hold.current.active = true; onDive(direction * HOLD_RATE); }, HOLD_DELAY);
+        hold.current.timer = setTimeout(() => { hold.current.active = true; onDive(direction * HOLD_RATE, true); }, HOLD_DELAY);
     };
     const click = (direction) => () => {
         clearTimeout(hold.current.timer);
@@ -117,7 +117,7 @@ function RightSideBar({ onShare, onCapture, onResetView, onZoom, onDive, diving,
     }, []);
 
     return (
-        <div className="fixed right-0 top-0 h-full w-12 bg-gray-800 border-l border-gray-700 
+        <div data-covers="right" className="fixed right-0 top-0 h-full w-12 bg-gray-800 border-l border-gray-700 
                         flex flex-col items-center z-50 shadow-lg">
             <div className="flex-1 min-h-[20px]" /> {/* Top buffer */}
 

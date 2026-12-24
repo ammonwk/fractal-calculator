@@ -159,7 +159,7 @@ function Controls({
 
     return (
         <div className={`canvas-container ${isCollapsed ? 'w-16 delay-300' : 'w-64 delay-0'} transition-width duration-300`}>
-            <div className={`fixed w-64 flex-none transition-all duration-300 ease-in-out 
+            <div data-covers="left" className={`fixed w-64 flex-none transition-all duration-300 ease-in-out 
                ${isCollapsed ? '-translate-x-64' : 'translate-x-0'} 
                bg-gray-800 text-white shadow-lg h-full 
                flex flex-col border-r border-gray-700`}>

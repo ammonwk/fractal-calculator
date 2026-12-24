@@ -14,13 +14,17 @@ export function formatMagnification(octaves) {
     return `${lead} × 10${String(power).replace(/./g, (d) => SUPERSCRIPT[d])}`;
 }
 
+const TOUCH = typeof window !== 'undefined' && !!window.matchMedia?.('(hover: none)').matches;
+
 function ZoomReadout({ octaves, diving }) {
     return (
         <div
-            className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 px-4 py-1.5 rounded-full bg-gray-900/80 text-gray-100 text-sm font-sans tabular-nums pointer-events-none select-none whitespace-nowrap"
+            className="fixed bottom-5 left-[calc(50%-1.5rem)] -translate-x-1/2 z-40 px-4 py-1.5 rounded-full bg-gray-900/80 text-gray-100 text-sm font-sans tabular-nums pointer-events-none select-none whitespace-nowrap"
         >
             {formatMagnification(octaves)}
-            {diving && <span className="text-gray-400"> · scroll changes speed, click stops</span>}
+            {diving && (TOUCH
+                ? <span className="text-gray-400"> · tap to stop</span>
+                : <span className="text-gray-400 hidden sm:inline"> · point to steer, scroll for speed, click to stop</span>)}
         </div>
     );
 }

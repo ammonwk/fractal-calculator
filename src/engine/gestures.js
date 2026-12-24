@@ -1,12 +1,16 @@
 // Turns mouse, touch, trackpad and keyboard into camera motion. Everything eases, and everything goes
 // through the exact view, so there's no depth at which dragging gets coarse.
+import { Pilot } from './pilot.js';
+
 const WHEEL = 0.0032;            // octaves per pixel of wheel travel
 const EASE = 75;                 // ms for a zoom to cover most of its remaining distance
 const GLIDE = 320;               // ms for a flick to slow down
 const MIN_ZOOM = -6;
+const NUDGE = 24;               // CSS pixels the mouse has to move for a dive to turn that way
 
 export class Gestures {
-    constructor(engine, element) {
+    /** `frame` tells which part of the canvas is in plain sight (see Pilot); all of it by default. */
+    constructor(engine, element, frame = () => ({ x: 0, y: 0, w: engine.view.width / 2, h: engine.view.height / 2 })) {
         this.engine = engine;
         this.element = element;
         this.pointers = new Map();
@@ -15,7 +19,8 @@ export class Gestures {
         this.anchor = [0, 0];
         this.velocity = [0, 0];          // device pixels per ms
         this.drive = 0;                  // octaves per second of continuous zoom
-        this.aim = null;
+        this.frame = frame;
+        this.pilot = null;               // flies continuous zooms in, once there has been one
         this.listeners = [];
         engine.motion = (dt) => this.step(dt);
         element.style.touchAction = 'none';
@@ -46,8 +51,13 @@ export class Gestures {
 
     stop() { this.pending = 0; this.velocity = [0, 0]; }
 
-    /** Zoom continuously at `rate` octaves per second; 0 stops. */
-    setDrive(rate) { this.drive = rate; if (!rate) this.aim = null; this.engine.wake(); }
+    /** Zoom continuously at `rate` octaves per second; 0 stops. Inwards it picks its own way, unless told to go `straight`. */
+    setDrive(rate, straight = false) {
+        if (rate > 0 && !(this.drive > 0) && !straight) { this.pilot ||= new Pilot(this.engine, this.frame); this.pilot.begin(); this.rest = this.cursor; }
+        this.drive = rate;
+        this.straight = straight;
+        this.engine.wake();
+    }
 
     wheel(e) {
         e.preventDefault();
@@ -70,7 +80,14 @@ export class Gestures {
     move(e) {
         const at = this.locate(e), before = this.pointers.get(e.pointerId);
         this.cursor = at;
-        if (!before) return;
+        if (!before) {
+            // pointing somewhere during a dive turns it that way
+            if (this.drive > 0 && !this.straight && e.pointerType === 'mouse' && Math.hypot(at[0] - (this.rest?.[0] ?? 1e9), at[1] - (this.rest?.[1] ?? 1e9)) > NUDGE * this.engine.ratio) {
+                if (this.rest) this.pilot.steer(at);
+                this.rest = at;
+            }
+            return;
+        }
         const { view } = this.engine;
         if (this.pointers.size === 1) {
             const dx = at[0] - before[0], dy = at[1] - before[1], now = performance.now(), dt = Math.max(1, now - this.lastMove);
@@ -135,13 +152,17 @@ export class Gestures {
             // never outrun the picture: ease off while it's still catching up
             const lag = Math.max(0, (engine.blur || 0) - 0.7), pace = 1 / (1 + 2.5 * lag * lag);
             this.pace = (this.pace ?? 1) + (pace - (this.pace ?? 1)) * (1 - Math.exp(-dt / 250));
-            const at = this.cursor || this.steer(dt);
-            // if it ever strays into empty space, back out until there's something to aim for again
-            const lost = !this.cursor && this.drive > 0 && (this.lost = this.aim.empty > 700 || (this.lost && this.aim.empty > 0));
-            const part = ((lost ? -1.5 : this.drive * this.pace) * dt) / 1000;
-            this.applyZoom(part, at);
-            this.anchor = at;
-            zoomed += part;
+            const rate = this.drive * this.pace;
+            if (rate > 0 && !this.straight) {
+                zoomed += this.pilot.step(dt, rate);
+                this.anchor = this.pilot.at || [0, 0];
+                moved = true;
+            } else {
+                const { x, y } = this.frame(), part = (rate * dt) / 1000;
+                this.applyZoom(part, [x, y]);
+                this.anchor = [x, y];
+                zoomed += part;
+            }
         }
         if (this.pointers.size === 0 && (this.velocity[0] || this.velocity[1])) {
             const decay = Math.exp(-dt / GLIDE), reach = GLIDE * (1 - decay);
@@ -187,32 +208,5 @@ export class Gestures {
         this.pull = grown.map((v) => v * (1 - k));
     }
 
-    /**
-     * With no cursor to follow, a continuous zoom picks its own way: towards the summits of the
-     * iteration count, re-aiming as new detail comes into view. Zooming at a fixed point always ends
-     * in flat colour; this never does.
-     */
-    steer(dt) {
-        const { engine } = this, { view } = engine;
-        const aim = this.aim ||= { at: [0, 0], goal: null, next: 0, empty: 0 };
-        if (engine.found) { aim.goal = engine.found; engine.found = null; }
-        aim.next -= dt;
-        if (aim.next <= 0 && this.drive > 0) {
-            engine.seek(aim.goal ? engine.carry(aim.goal) : [0, 0]);
-            aim.next = 600 / Math.max(0.5, this.drive);
-            aim.barren = engine.barren;
-            if (aim.barren) aim.goal = null; else aim.empty = 0;
-        }
-        if (aim.barren) aim.empty += dt;
-        const goal = this.drive > 0 && aim.goal ? engine.carry(aim.goal) : [0, 0];
-        // glide the anchor onto the goal, and the goal towards the middle of the screen
-        const turn = 1 - Math.exp(-dt / 260), centre = 1 - Math.exp((-dt / 900) * Math.max(0.4, Math.abs(this.drive)));
-        aim.at = [aim.at[0] + (goal[0] - aim.at[0]) * turn, aim.at[1] + (goal[1] - aim.at[1]) * turn];
-        const move = goal.map((v) => -v * centre);
-        view.pan(move[0], move[1]);
-        aim.at = [aim.at[0] + move[0], aim.at[1] + move[1]];
-        return aim.at;
-    }
-
-    dispose() { this.listeners.forEach((off) => off()); this.engine.motion = null; }
+    dispose() { this.listeners.forEach((off) => off()); this.engine.motion = null; this.pilot?.dispose(); }
 }

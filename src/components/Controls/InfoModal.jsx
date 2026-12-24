@@ -19,7 +19,7 @@ function Modal({ isOpen, onClose }) {
                 <ul>
                     <li>Type an equation in the "Fractal Equation" box. Try z^2 + c to start!</li>
                     <li>Scroll or pinch to zoom in anywhere that looks interesting, and drag to move around. There is no bottom.</li>
-                    <li>Press ∞ on the right to dive forever without lifting a finger.</li>
+                    <li>Press ∞ on the right to dive forever without lifting a finger. No two dives are the same.</li>
                     <li>You can also adjust the color scheme, resolution, and other settings to customize your fractal.</li>
                 </ul>
                 <p>

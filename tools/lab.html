@@ -61,8 +61,7 @@ window.dive = async ({ x, y, speed, seconds, shots = 5, ...rest }) => {
         return sums;
     };
     const seen = [], { view } = engine, start = performance.now();
-    gestures.cursor = [0, 0];
-    gestures.setDrive(speed);
+    gestures.setDrive(speed, true);
     while (seen.length < shots) {
         await frame();
         if (performance.now() - start > (1000 * seconds * (seen.length + 1)) / shots) seen.push({ at: { x: view.x, y: view.y, P: view.P, zoom: view.zoom }, patches: patches() });
@@ -81,6 +80,27 @@ window.dive = async ({ x, y, speed, seconds, shots = 5, ...rest }) => {
         out.push({ zoom: at.zoom, wrong: wrong / (now.length / 3) });
     }
     return out;
+};
+/** Lets the autopilot fly. Returns how much of the middle of the screen held detail, once a second, and how it went. */
+window.fly = async ({ speed, seconds, ...rest }) => {
+    await window.show(rest);
+    const { width: w, height: h } = canvas, pen = new OffscreenCanvas(w, h).getContext('2d', { willReadFrequently: true }), size = 16, side = Math.floor((0.6 * h) / size);
+    const detail = () => {
+        pen.drawImage(canvas, 0, 0);
+        const { data } = pen.getImageData((w - side * size) / 2, (h - side * size) / 2, side * size, side * size);
+        let busy = 0;
+        for (let j = 0; j < side; j++) for (let i = 0; i < side; i++) {
+            let low = 765, high = 0;
+            for (let k = 0; k < size * size; k++) { const at = 4 * ((j * size + Math.floor(k / size)) * side * size + i * size + (k % size)), v = data[at] + data[at + 1] + data[at + 2]; low = Math.min(low, v); high = Math.max(high, v); }
+            if (high - low > 90) busy++;
+        }
+        return busy / side ** 2;
+    };
+    const seen = [], from = engine.view.zoom, start = performance.now();
+    gestures.setDrive(speed);
+    while (seen.length < seconds - 2) { await frame(); if (performance.now() - start > 1000 * (seen.length + 3)) seen.push(detail()); }
+    gestures.setDrive(0);
+    return { seen, from, to: engine.view.zoom };
 };
 window.ready = true;
 </script>

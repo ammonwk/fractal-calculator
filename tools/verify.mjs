@@ -6,6 +6,7 @@
 //           without a single pixel changing
 //   dive    frames caught in the middle of a dive must look like the same view drawn at leisure. The
 //           centres dived at are the hardest there are: spirals that take thousands of steps to unwind
+//   flight  left to itself, a dive must keep going with detail in the middle of the screen all along
 //
 // Needs Chrome. The canvas runs headless, so nothing appears.
 import { chromium } from 'playwright-core';
@@ -101,6 +102,12 @@ for (const c of DIVES) {
     await page.close();
     const worst = Math.max(...seen.map((s) => s.wrong));
     report(worst < 0.15, `dive: ${c.name}`, `${seen.map((s) => `2^${s.zoom.toFixed(0)}: ${(100 * s.wrong).toFixed(1)}%`).join(', ')} of the screen off`);
+}
+
+for (const [name, c] of [['home', CASES[0]], ['default', { ...CASES[4], x: '-0.7', y: '0.12', zoom: 0 }], ['sine', { tex: '\\sin\\left(z^2+c\\right)', x: '0', y: '0', zoom: -1 }]]) {
+    const page = await open(), { seen, from, to } = await page.evaluate((x) => window.fly(x), { zoom: 0, speed: 1.5, seconds: 9, ...c });
+    await page.close();
+    report(Math.min(...seen) > 0.05 && to - from > 5, `flight: ${name}`, `${(to - from).toFixed(1)} octaves, detail in ${(100 * Math.min(...seen)).toFixed(0)} to ${(100 * Math.max(...seen)).toFixed(0)}% of the middle`);
 }
 
 await browser.close();

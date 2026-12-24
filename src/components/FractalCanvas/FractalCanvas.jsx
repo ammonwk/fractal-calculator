@@ -3,6 +3,25 @@ import DraggableBead from './DraggableBead';
 import { Engine } from '../../engine/engine.js';
 import { Gestures } from '../../engine/gestures.js';
 
+/** Tells which part of the canvas isn't behind a panel, in canvas pixels from its middle: {x, y} is the centre, {w, h} half the size. */
+function plainSight(canvas, engine) {
+    let known = null, checked = -Infinity;
+    return () => {
+        if (performance.now() - checked < 300) return known;
+        checked = performance.now();
+        const box = canvas.getBoundingClientRect(), k = engine.view.width / box.width;
+        let { left, right, top, bottom } = box;
+        document.querySelectorAll('[data-covers]').forEach((panel) => {
+            const r = panel.getBoundingClientRect();
+            if (panel.dataset.covers === 'left') left = Math.max(left, r.right);
+            if (panel.dataset.covers === 'right') right = Math.min(right, r.left);
+            if (panel.dataset.covers === 'top') top = Math.max(top, r.bottom);
+        });
+        known = { x: ((left + right - box.left - box.right) / 2) * k, y: ((top + bottom - box.top - box.bottom) / 2) * k, w: ((right - left) / 2) * k, h: ((bottom - top) / 2) * k };
+        return known;
+    };
+}
+
 /**
  * The drawing surface. The camera lives in the engine rather than in React state: it moves every
  * frame and holds more digits than a number can. `onReady` hands out the engine and its gestures.
@@ -26,7 +45,7 @@ function FractalCanvas({ formula, initialView, colorScheme, relief, quality, inJ
             setFailure('JuliaScope needs WebGL2, which this browser doesn’t offer.');
             return undefined;
         }
-        gestures = new Gestures(engine, canvasRef.current);
+        gestures = new Gestures(engine, canvasRef.current, plainSight(canvasRef.current, engine));
         engine.setView(initialView.x, initialView.y, initialView.zoom);
         engineRef.current = engine;
         onReady?.(engine, gestures);
