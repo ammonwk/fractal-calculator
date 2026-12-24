@@ -7,12 +7,13 @@ import ZoomReadout from './Controls/ZoomReadout';
 import { saveFractalState } from './services/FractalService';
 import ShareModal from './Controls/ShareModal';
 import RightSideBar from './Controls/RightSideBar';
-import { HOME_VIEW, readFormula, savedView } from '../fractal.js';
+import { HOME_VIEW, readFormula, restored, savedView } from '../fractal.js';
 
 // Past this depth (octaves) an animating variable would whip the picture around, so zooming pauses it.
 const CALM_DEPTH = 3;
 
-function FractalEditor({ initial, onLoadFractal }) {
+function FractalEditor({ initial: saved, onLoadFractal }) {
+    const [initial] = useState(() => restored(saved));      // each fractal gets an editor of its own
     const [input, setInput] = useState(initial.input);
     const [variables, setVariables] = useState(initial.variables || {});
     const [iterations, setIterations] = useState(Number(initial.iterations) || 500);
@@ -33,7 +34,7 @@ function FractalEditor({ initial, onLoadFractal }) {
     const lastGood = useRef(null);
     const { reading, error } = useMemo(() => {
         try {
-            lastGood.current = readFormula(input, variables, initial);
+            lastGood.current = { ...readFormula(input, variables, initial), input, variables };
             return { reading: lastGood.current, error: null };
         } catch (e) {
             const missing = e.message.match(/^Invalid variable '([^']+)'/);
@@ -78,7 +79,9 @@ function FractalEditor({ initial, onLoadFractal }) {
         const { view } = engineRef.current, [x, y] = view.toDoubles();
         try {
             const id = await saveFractalState({
-                input, iterations, cutoff, colorScheme, relief, variables, juliaParam, legacyTan: reading.legacyTan,
+                // what's on screen, which isn't what's in the box while that's half typed
+                input: reading.input, variables: reading.variables, legacyTan: reading.legacyTan,
+                iterations, cutoff, colorScheme, relief, juliaParam,
                 inJuliaSetMode: isJuliaSet,
                 view: { ...view.toStrings(), zoom: view.zoom },
                 // readable by versions of the site from before deep zoom

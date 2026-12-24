@@ -2,6 +2,7 @@
 import { compileFormula } from './engine/formula.js';
 import { parse } from './components/EquationParser/parsing.jsx';
 import { tokenize } from './components/EquationParser/tokenizing.jsx';
+import { recoverLatex } from './recover.js';
 
 export const HOME_VIEW = { x: '-0.7', y: '0.12', zoom: Math.log2(0.9) };
 
@@ -42,8 +43,19 @@ export function readFormula(latex, variables = {}, saved = null) {
     return { ast, params, legacyTan };
 }
 
+/** A saved fractal with a formula that can be read: its own, or failing that one recovered from its shader code. */
+export function restored(fractal) {
+    try {
+        readFormula(fractal.input, fractal.variables || {}, fractal);
+        return fractal;
+    } catch {
+        try { return { ...fractal, input: recoverLatex(fractal.equation) }; } catch { return { ...fractal, input: fractal.input ?? '' }; }
+    }
+}
+
 /** Engine settings for a saved fractal's formula. */
-export function formulaSettings(fractal) {
+export function formulaSettings(saved) {
+    const fractal = restored(saved);
     const reading = readFormula(fractal.input, fractal.variables || {}, fractal);
     const { x = 0, y = 0 } = fractal.juliaParam || {};
     return { ...reading, julia: !!fractal.inJuliaSetMode, c: [Number(x), Number(y)], iterations: Number(fractal.iterations) || 500, cutoff: Number(fractal.cutoff) || 100 };

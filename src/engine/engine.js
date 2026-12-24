@@ -13,6 +13,7 @@ import { Level, TILE, View, tileKey, toDouble } from './view.js';
 const STORED = TILE + 2;                 // a tile in the cache carries a 1-sample border for filtering
 const BLOCK = TILE + 4;                  // while iterating, one more so gradients exist at the border
 const FADE = 220;                        // ms for new detail to dissolve in
+const OVERHEAD = 12;                     // what a pass over a block costs besides its steps, in steps per sample
 const DIRECT_LIMIT = 17;                 // finest level (samples 2^-17 apart) that plain floats can draw
 
 // How fast this GPU turned out to be last time, so the first frames are sized right.
@@ -324,11 +325,11 @@ export class Engine {
             }
         }
         // Every tile gets a modest iteration allowance first; those with samples still undecided come
-        // back for four times as many. A few specks can wait until everything else is done, but a real
-        // gap goes ahead of finer detail.
+        // back for four times as many. Specks and the edges of black areas can wait until everything else
+        // is done, but a real gap goes ahead of finer detail.
         if (!t.block && (t.slot < 0 || (t.unfinished && t.cap < this.cap))) {
             t.goal = Math.min(this.cap, t.cap ? t.cap * 4 : this.allowance(t));
-            if (t.cap) t.priority += t.hard > 0.05 ? 0.5 : 8 + Math.log2(t.goal / 600);
+            if (t.cap) t.priority += t.gap > 0.05 ? 0.5 : 8 + Math.log2(t.goal / 600);
             this.queue.push(t);
         }
         return t;
@@ -424,7 +425,7 @@ export class Engine {
             if (!this.program(scene, kind, false).ready() || (!direct && !ref)) { blocked = true; rest.push(t); continue; }
             const b = room > 0 ? this.blocks.find((q) => !q.tile) : null;
             if (!b) { rest.push(t); continue; }
-            room -= this.expect(t, t.goal);
+            room -= OVERHEAD + this.expect(t, 0, t.goal);
             Object.assign(b, { tile: t, passes: 0, steps: 0, published: 0, cap: t.goal, since: now, kind, ref: direct ? null : this.references.retain(ref) });
             t.block = b;
             this.place(b, scene);
@@ -450,15 +451,33 @@ export class Engine {
     allowance(t) {
         const p = this.hint(t);
         if (!p) return Math.max(600, 3 * (this.scene.typical || 0)) | 0;
-        return Math.max(600, 4 * p.mean, p.hard > 0.08 ? 2.5 * p.cap : 0) | 0;
+        // where most samples ran out, the average only speaks for the easy ones
+        return Math.max(600, 4 * p.mean, p.gap > 0.3 ? 2.5 * p.cap : 0) | 0;
     }
 
-    // Average steps a tile's samples will take, judging by the tile itself or the rougher ones above it.
-    expect(t, steps) {
-        const own = t.hard !== undefined, from = own ? t : this.hint(t);
-        if (!from) return steps;
-        const hard = Math.min(1, from.hard * 1.3 + 0.03);
-        return own ? steps * hard : Math.min(steps, from.mean * 1.3 + 30) * (1 - hard) + steps * hard;
+    /**
+     * Steps an average sample of a tile takes between two points of its run, judging by the tile itself
+     * or the rougher ones above it: most samples are done soon after the usual count, a few go all the way.
+     */
+    expect(t, from, to) {
+        const known = this.known(t);
+        if (!known) return to - from;
+        const hard = Math.min(1, known.hard * 1.3 + 0.03);
+        return (to - from) * hard + (known === t ? 0 : Math.max(0, Math.min(to, this.usual(known)) - from) * (1 - hard));
+    }
+
+    /** Where a tile's statistics come from: itself once it has been through its first run, else a rougher one. */
+    known(t) { return t.cap && t.hard !== undefined ? t : this.hint(t); }
+
+    usual(known) { return known.mean * 1.3 + 30; }
+
+    // What the blocks at work still have to do before only their stragglers are left.
+    underway() {
+        return this.blocks.reduce((sum, b) => {
+            if (!b.tile) return sum;
+            const known = this.known(b.tile), main = known && known !== b.tile ? Math.min(b.cap, this.usual(known)) : 0;
+            return sum + OVERHEAD + (main > b.steps ? this.expect(b.tile, b.steps, main) : 0);
+        }, 0);
     }
 
     // Spend this frame's share of GPU time on tiles, recycling blocks as they finish.
@@ -469,7 +488,7 @@ export class Engine {
         let spent = 0, blocked = false;
         for (let round = 0; round < 12 && spent < budget * 0.9; round++) {
             const deep = !this.isDirect(this.L, scene), rate = this.rates[deep ? 'delta' : 'direct'];
-            blocked = this.fillBlocks(now, scene, (budget - spent) * rate - this.blocks.reduce((sum, b) => sum + (b.tile ? 16 : 0), 0));
+            blocked = this.fillBlocks(now, scene, (budget - spent) * rate - this.underway());
             let any = false;
             for (const kind of ['direct', 'delta']) {
                 const group = this.blocks.filter((b) => b.tile && b.kind === kind);
@@ -484,7 +503,7 @@ export class Engine {
         for (const b of this.blocks) if (b.tile && (b.published ? now - b.published > 700 : b.tile.slot < 0 && now - b.since > 220)) {
             this.publish(b, now);
             b.published = now;
-            if (!b.tile.cap) { b.tile.unfinished = true; b.tile.hard = 1; }    // only partly known, should it get interrupted
+            if (!b.tile.cap) { b.tile.unfinished = true; b.tile.hard = b.tile.gap = 1; }    // only partly known, should it get interrupted
         }
         return blocked;
     }
@@ -517,7 +536,7 @@ export class Engine {
     /** Advances a group of blocks by one pass worth about `units` sample-steps per sample of a block. */
     iterate(now, scene, kind, group, units) {
         const { gl } = this, p = this.program(scene, kind, false);
-        const estimate = (steps) => group.reduce((sum, b) => sum + this.expect(b.tile, Math.min(steps, b.cap - b.steps)), 0);
+        const estimate = (steps) => group.reduce((sum, b) => sum + OVERHEAD + this.expect(b.tile, b.steps, Math.min(b.steps + steps, b.cap)), 0);
         let steps = Math.max(...group.map((b) => b.cap - b.steps)), cost = estimate(steps);
         if (cost > units) { steps = Math.max(16, Math.floor((steps * units) / cost)); cost = estimate(steps); }
         gl.bindVertexArray(this.vao);
@@ -552,7 +571,7 @@ export class Engine {
 
     complete(b, now) {
         this.publish(b, now);
-        if (!b.tile.cap) { b.tile.unfinished = false; b.tile.hard = undefined; }
+        if (!b.tile.cap) { b.tile.unfinished = false; b.tile.hard = b.tile.gap = undefined; }
         b.tile.cap = b.cap;
         this.statsQueue.push(b.tile);
         this.releaseBlock(b);
@@ -665,7 +684,10 @@ export class Engine {
                 t.hard = SHARES[(v >> 6) & 7];
                 if (t.hard > 0 || t.unfinished) t.stale = true;      // what its undecided samples look like may change
                 t.unfinished = t.hard > 0;
-                t.late = [0, 0.012, 0.04, 0.1][v >> 9];
+                t.late = [0, 0.012, 0.04, 0.1][(v >> 9) & 3];
+                // Undecided samples in or beside solid black are nearly always more of it. Elsewhere they're a gap.
+                t.solid = v >> 11 > 0;
+                t.gap = t.solid || this.hint(t)?.solid ? 0 : t.hard;
             });
             if (scene !== this.scene) continue;
             // Many samples escaping just before the limit, or still undecided at it, mean it's too low:
@@ -675,7 +697,7 @@ export class Engine {
             for (const t of this.tiles) if (t.wanted >= this.frameId - 1 && t.late !== undefined) {
                 seen++;
                 if (t.mean !== undefined) { sum += t.mean; means++; }
-                if (t.cap >= this.cap) { late += t.late; open += t.hard; }
+                if (t.cap >= this.cap) { late += t.late; open += t.gap; }
             }
             if (means) scene.typical = sum / means;
             // (unless the last raise already made no difference)
@@ -910,7 +932,7 @@ export class Engine {
                 const x0 = X(x), x1 = X(x + 1), y0 = Y(y), y1 = Y(y + 1);
                 const t = level.tiles.get(tileKey(x, y)), ready = t && t.slot >= 0, a = ready ? alphaOf(t) : 0;
                 cells++;
-                const solid = (q) => q && q.slot >= 0 && (q.hard ?? 0) < 0.25;
+                const solid = (q) => q && q.slot >= 0 && (q.gap ?? 0) < 0.25;
                 if (!solid(t)) {
                     let up = 7;
                     for (const l of above) { const at = l.parentOf(level, x, y); if (solid(l.tiles.get(tileKey(at.x, at.y)))) { up = Math.min(7, Math.log2(at.n)); break; } }
@@ -948,15 +970,15 @@ export class Engine {
             if (this.shaded !== palette) { this.tiles.forEach((t) => { t.stale = true; }); this.shaded = palette; }
         }
 
-        // Colour whatever changed. Undecided samples let the rougher picture through where they're many;
-        // the odd few are nearly always the set itself or its dust, and look right dark.
+        // Colour whatever changed. Undecided samples let the rougher picture through where they leave a gap;
+        // otherwise they're nearly always the set itself or its dust, and look right dark.
         const byLayer = new Map();
         const settled = this.cap === this.shadedCap;
         this.shadedCap = this.cap;
         for (const t of used) if (animated || t.stale || (!settled && t.unfinished)) {
             const s = this.slotAt(t.slot);
             if (!byLayer.has(s.layer)) byLayer.set(s.layer, []);
-            byLayer.get(s.layer).push([s.x, s.y, STORED, STORED, 2 ** (t.level.L - view.density), t.hard === undefined || (t.cap < this.cap && t.hard > 0.1) ? 1 : 0]);
+            byLayer.get(s.layer).push([s.x, s.y, STORED, STORED, 2 ** (t.level.L - view.density), t.hard === undefined || (t.cap < this.cap && t.gap > 0.1) ? 1 : 0]);
             t.stale = false;
         }
         for (const [layer, rects] of byLayer) this.shadeRects(this.values, this.colorFbo[layer], layer, this.sheet, this.sheet, rects, scene, now);

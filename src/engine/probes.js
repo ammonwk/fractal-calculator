@@ -26,8 +26,8 @@ export function answers(gl, queries) {
 
 // What the scheduler wants to know about a finished tile, squeezed into STATS_BITS bits:
 //   0-5  2 log2 of the average iteration count      6-8  share of samples still undecided
-//   9-10 share that escaped only just before the limit
-export const STATS_BITS = 11;
+//   9-10 share that escaped only just before the limit    11  whether part of it is inside the set
+export const STATS_BITS = 12;
 export const SHARES = [0, 0.01, 0.04, 0.1, 0.2, 0.35, 0.6, 0.9];
 export const STATS_FRAGMENT = `${HEAD}${STATUS}
 uniform usampler2DArray u_values;
@@ -35,18 +35,19 @@ uniform ivec4 u_at[64];       // x, y, layer, iteration limit
 layout(location = 0) out uvec4 o_stats;
 void main() {
   ivec4 tile = u_at[int(gl_FragCoord.x)];
-  uint late = 0u, open = 0u, count = 0u;
+  uint late = 0u, open = 0u, count = 0u, inside = 0u;
   float sum = 0.0;
   for (int i = 0; i < 100; i++) {
     uint v = texelFetch(u_values, tile.xyz + ivec3((i % 10) * 13 + 5, (i / 10) * 13 + 5, 0), 0).x, n = v & 0x0fffffffu;
     uint st = v >> 28;
     if (st == ESCAPED) { if (n > uint(tile.w) / 2u) late++; sum += float(n); count++; }
-    else if (st != INSIDE) open++;
+    else if (st == INSIDE) inside++;
+    else open++;
   }
   uint mean = uint(min(63.0, 2.0 * log2(1.0 + sum / max(float(count), 1.0))));
   uint o = open == 0u ? 0u : open < 3u ? 1u : open < 7u ? 2u : open < 15u ? 3u : open < 28u ? 4u : open < 48u ? 5u : open < 75u ? 6u : 7u;
   uint l = late < 1u ? 0u : late < 3u ? 1u : late < 7u ? 2u : 3u;
-  o_stats = uvec4(mean | (o << 6) | (l << 9), 0, 0, 0);
+  o_stats = uvec4(mean | (o << 6) | (l << 9) | (inside > 3u ? 2048u : 0u), 0, 0, 0);
 }`;
 // Draws something only where a tile holds detail finer than its samples. In smooth stretches the
 // distance estimate guarantees nothing is hiding between samples, so finer tiles can be skipped.

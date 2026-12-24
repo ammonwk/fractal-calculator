@@ -53,8 +53,9 @@ printf "\n----> Installing and swapping\n"
 # (in braces, so that all of it has arrived before any of it runs)
 remote << 'END'
 {
-set -e
 service=$1 port=$2
+. ~/.nvm/nvm.sh        # node, npm and pm2 are only on the path of interactive shells
+set -e
 cd ~/services
 (cd "$service.next" && npm ci --omit=dev --no-audit --no-fund < /dev/null && node --check index.js)
 
