@@ -24,7 +24,7 @@ function Setting({ name, value, about, children }) {
     return <div className="setting"><h3>{name}<output>{value}</output></h3>{children}<p>{about}</p></div>;
 }
 
-function Panel({ open, sheet, covers, onClose, scheme, state, reading, error, quality, onPatch, onKind, onExample, onVariable, onVariableDelete, onNewVariable, onPreview, onQuality }) {
+function Panel({ open, sheet, onClose, scheme, state, reading, error, quality, onPatch, onKind, onExample, onVariable, onVariableDelete, onNewVariable, onPreview, onQuality }) {
     const [tuning, setTuning] = useState(false);
     const keyboard = useKeyboard();
     const { input, variables, julia, c, colorScheme, iterations, relief, cutoff } = state;
@@ -42,7 +42,7 @@ function Panel({ open, sheet, covers, onClose, scheme, state, reading, error, qu
     };
 
     return (
-        <aside ref={panel} className={`chrome panel ${sheet ? 'sheet' : ''} ${open ? 'open' : ''}`} data-covers={covers ? (sheet ? 'bottom' : 'left') : undefined} inert={open ? undefined : ''} aria-label="Controls" style={{ '--keyboard': `${keyboard}px` }}>
+        <aside ref={panel} className={`chrome panel ${sheet ? 'sheet' : ''} ${open ? 'open' : ''}`} data-covers={open ? (sheet ? 'bottom' : 'left') : undefined} inert={open ? undefined : ''} aria-label="Controls" style={{ '--keyboard': `${keyboard}px` }}>
             {sheet
                 ? <header onPointerDown={grab} onPointerMove={drag} onPointerUp={drop} onPointerCancel={drop}><span className="grip" /><button type="button" aria-label="Close the controls" onPointerDown={(e) => e.stopPropagation()} onClick={onClose}><FiX size={20} /></button></header>
                 : <header><Marble scheme={scheme} /><b>JuliaScope</b><button type="button" aria-label="Close the controls" onClick={onClose}><FiChevronLeft size={20} /></button></header>}

@@ -11,7 +11,7 @@ export const DEFAULT_FRACTAL = {
     iterations: 800,
     cutoff: 100,
     colorScheme: 'Rainbow',
-    variables: { a: { value: 0.185, min: 0, max: 2, step: -0.0035, isPlaying: true, playMode: 'bounce', speed: 60, isExpanded: false } },
+    variables: { a: { value: 0.185, min: 0, max: 1.5, step: -0.0028, isPlaying: true, playMode: 'bounce', speed: 60, isExpanded: false } },
     inJuliaSetMode: false,
     juliaParam: { x: 0, y: 0 },
 };
