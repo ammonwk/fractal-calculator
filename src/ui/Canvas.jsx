@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { Engine } from '../engine/engine.js';
 import { Gestures } from '../engine/gestures.js';
+import { isBack } from '../engine/gl.js';
 import { note } from '../trouble/diary.js';
 import { report } from '../trouble/report.js';
 import { Camera } from './camera.js';
 import { Veil } from './veil.js';
 
+const FIRST_LOOK = 4000; // ms after which to look for the first time whether a GPU that was gone is back
 const LIVES = 4; // canvases the browser may take the GPU from within a minute before we stop trying by ourselves
 
 /** Why there's no picture, and whether a new canvas might help. */
@@ -86,9 +88,10 @@ export default function Canvas({
                     note('error', String(error).slice(0, 300));
                     fail('equation');
                 },
-                onLost: () => {
+                onLost: (message) => {
                     if (silent) return; // that's no news
-                    note('lost', { asleep: engine.asleep, awakeFor: Math.round(performance.now() - engine.wokeAt) });
+                    const awakeFor = Math.round(performance.now() - engine.wokeAt);
+                    note('lost', { message, asleep: engine.asleep, awakeFor });
                     report('lost', engine.describe());
                 },
                 onBack: () => {
@@ -135,6 +138,32 @@ export default function Canvas({
         // What it was mounted with is only a starting point.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [life]);
+
+    // Closing the browser is what's sure to help, but it may get over it by itself.
+    useEffect(() => {
+        if (failure !== 'silent') return undefined;
+        const since = performance.now();
+        let timer;
+        let wait = FIRST_LOOK;
+        const look = () => {
+            clearTimeout(timer);
+            if (document.hidden) return;
+            if (isBack()) {
+                note('revived', { after: Math.round(performance.now() - since) });
+                report('revived');
+                startOver();
+                return;
+            }
+            timer = setTimeout(look, wait);
+            wait = Math.min(2 * wait, 60000);
+        };
+        timer = setTimeout(look, wait);
+        document.addEventListener('visibilitychange', look);
+        return () => {
+            clearTimeout(timer);
+            document.removeEventListener('visibilitychange', look);
+        };
+    }, [failure]);
 
     // a different equation deserves a new chance
     const equation = formula?.ast;

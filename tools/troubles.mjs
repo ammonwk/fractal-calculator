@@ -12,10 +12,11 @@ const response = await fetch(`${site}/api/admin/getTroubles`, {
 });
 if (!response.ok) throw new Error(`The server says ${response.status}`);
 for (const { createdAt, report } of (await response.json()).troubles.slice(0, count)) {
-    const { reason, path, age, device, state, diary } = JSON.parse(report);
+    const { reason, path, age, device, state, fractal, diary } = JSON.parse(report);
     console.log(`\n${createdAt}  ${reason} at ${path}, ${Math.round(age / 1000)} s after opening`);
     console.log(' ', JSON.stringify(device));
     console.log(' ', JSON.stringify(state));
+    if (fractal) console.log(' ', JSON.stringify(fractal));
     for (const [at, what, details] of diary) {
         console.log(`  ${(at / 1000).toFixed(1).padStart(8)} s  ${what} ${details ? JSON.stringify(details) : ''}`);
     }

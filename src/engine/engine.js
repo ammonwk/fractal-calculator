@@ -23,6 +23,7 @@ import { TILE, View } from './view.js';
 
 const SETTLE = 300; // ms after a value last changed that it counts as holding still
 const MERCY = 1500; // ms the browser gets to give the GPU back
+const UNHURRIED = 30; // ms between pictures on a phone while nothing in them moves and only detail is coming in
 const WAKING = 3000; // ms after coming back into sight during which losing the GPU isn't our work's fault
 
 const nothing = () => {};
@@ -34,7 +35,7 @@ export class Engine {
      *   onView      the view has changed
      *   onFinished  a frame left nothing to improve
      *   onError     the formula can't be drawn
-     *   onLost      the browser took the GPU away, and may give it back
+     *   onLost      the browser took the GPU away, and may give it back. Gets its reason, if it has one
      *   onBack      it did
      *   onGone      it didn't; it takes a new canvas to go on
      */
@@ -63,6 +64,7 @@ export class Engine {
         this.L = 0; // the level of tiles on screen
         this.moving = false;
         this.raf = 0;
+        this.drawnAt = -Infinity; // when the picture was last put together
         this.lost = false;
         this.emptied = false; // whether it was, and everything on the GPU has to be made again
         this.asleep = document.hidden; // nobody can see the page
@@ -89,7 +91,8 @@ export class Engine {
     setup() {
         const { canvas, view } = this;
         const gl = getContext(canvas);
-        const small = this.frugal || Math.min(screen.width, screen.height) < 600; // phones have little memory
+        // phones have little memory and patience
+        const small = (this.small = this.frugal || Math.min(screen.width, screen.height) < 600);
         const sound = this.asleep || responds(gl);
         this.gl = gl;
         this.references?.dispose();
@@ -116,7 +119,7 @@ export class Engine {
         cancelAnimationFrame(this.raf);
         this.raf = 0;
         if (!this.asleep && performance.now() - this.wokeAt > WAKING) this.pace.backOff();
-        this.onLost();
+        this.onLost(e.statusMessage);
         this.awaitReturn();
     }
 
@@ -208,6 +211,7 @@ export class Engine {
     // ---- the frame ----
 
     wake() {
+        this.drawnAt = -Infinity;
         if (this.raf || this.disposed || this.asleep || this.lost) return;
         this.pace.start();
         this.raf = requestAnimationFrame(this.tick);
@@ -262,8 +266,11 @@ export class Engine {
         const working = scene.live
             ? live.draw(scene)
             : refiner.advance(now, scene, this.L, { focus: this.focus, zooming: this.zoomSpeed, moving });
-        const complete = compositor.draw(now, scene, this.L, refiner.cap);
-        pace.endFrame(now, scene, moving);
+        pace.endWork();
+        const drawn = moving || !working || !this.small || compositor.animated || now - this.drawnAt > UNHURRIED;
+        const complete = drawn && compositor.draw(now, scene, this.L, refiner.cap);
+        if (drawn) this.drawnAt = now;
+        pace.endFrame(now, scene, drawn);
 
         const busy = moving || working || !complete || !!this.next || !!this.settleAt || survey.busy || pace.waiting;
         if (!busy) this.onFinished();

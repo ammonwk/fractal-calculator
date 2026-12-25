@@ -12,27 +12,55 @@ export function getContext(canvas) {
     return gl;
 }
 
+/** A single pixel to draw and read back, which makes the page wait until the GPU has done all it was asked to before. */
+export class Pixel {
+    constructor(gl) {
+        this.gl = gl;
+        this.target = gl.createRenderbuffer();
+        this.fbo = gl.createFramebuffer();
+        this.value = new Uint8Array(4);
+        gl.bindRenderbuffer(gl.RENDERBUFFER, this.target);
+        gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, 1, 1);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, this.target);
+    }
+
+    /** Returns whether it came out as it was drawn. */
+    check() {
+        const { gl, value } = this;
+        value.fill(0);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
+        gl.clearColor(1, 0, 1, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, value);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        return value.join() === '255,0,255,255';
+    }
+
+    dispose() {
+        this.gl.deleteFramebuffer(this.fbo);
+        this.gl.deleteRenderbuffer(this.target);
+    }
+}
+
 /**
  * Whether the GPU still does what it's told. One that has been cut off for good may go on taking orders
  * without a word, so the only way to tell is to have it draw something and look.
  */
 export function responds(gl) {
     if (gl.isContextLost()) return false;
-    const target = gl.createRenderbuffer();
-    const fbo = gl.createFramebuffer();
-    const pixel = new Uint8Array(4);
-    gl.bindRenderbuffer(gl.RENDERBUFFER, target);
-    gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, 1, 1);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, target);
-    gl.clearColor(1, 0, 1, 1);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
-    gl.clearColor(0, 0, 0, 0);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.deleteFramebuffer(fbo);
-    gl.deleteRenderbuffer(target);
-    return pixel.join() === '255,0,255,255';
+    const pixel = new Pixel(gl);
+    const fine = pixel.check();
+    pixel.dispose();
+    return fine;
+}
+
+/** Whether a new canvas would get a GPU that responds. */
+export function isBack() {
+    const gl = document.createElement('canvas').getContext('webgl2');
+    const fine = !!gl && responds(gl);
+    gl?.getExtension('WEBGL_lose_context')?.loseContext();
+    return fine;
 }
 
 const FORMATS = {

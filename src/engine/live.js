@@ -8,13 +8,15 @@ import { offset } from './view.js';
 
 const MOST_PIXELS = { phone: 1.4e6, other: 4e6 };
 const COARSEST = 0.25; // samples along a pixel's edge
-const MOST_ITERATIONS = 20000;
+const LONGEST_RUN = { phone: 10000, other: 60000 }; // units one sample may take, see RUN in refiner.js
 const USUAL_ITERATIONS = 800; // what a unit of live work is about: a thousand pixels with this limit
 
 export class LivePicture {
     constructor({ gl, view, pace, programs, references, detail, small }) {
         Object.assign(this, { gl, view, pace, programs, references, detail });
-        this.mostPixels = small ? MOST_PIXELS.phone : MOST_PIXELS.other;
+        const device = small ? 'phone' : 'other';
+        this.mostPixels = MOST_PIXELS[device];
+        this.longestRun = LONGEST_RUN[device];
         this.measure = new Program(gl, QUAD_VERTEX, measureShader(true));
         /**
          * What was drawn last and where to: textures of w x h, of which `used` are filled, showing `view`
@@ -90,7 +92,7 @@ export class LivePicture {
 
         // Resolution follows how long the last frames took. Where even a coarse picture takes too long, it
         // makes do with fewer iterations too, as this can't be spread over several frames.
-        const most = Math.min(iterationLimit(scene, view.zoom), MOST_ITERATIONS);
+        const most = Math.min(iterationLimit(scene, view.zoom), Math.floor(this.longestRun / scene.program.weight));
         const costOf = (pixels, iterations) => ((pixels / 1000) * iterations) / USUAL_ITERATIONS;
         const want = Math.sqrt(Math.min(1, pace.liveBudget(scene) / costOf(view.width * view.height, most)));
         const limit = Math.max(100, most * Math.min(1, (want / COARSEST) ** 2)) | 0;

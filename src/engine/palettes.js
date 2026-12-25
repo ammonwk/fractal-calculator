@@ -35,7 +35,7 @@ export const SHADE_VERTEX = `${HEAD}
 layout(location = 0) in vec4 a_rect;   // x, y, w, h in texels, the same in source and target
 layout(location = 1) in vec4 a_scale;  // samples per screen pixel; whether undecided samples may still change
 uniform vec2 u_size;
-flat out float v_scale; flat out float v_open;
+out float v_scale, v_open;
 const vec2 P[4] = vec2[4](vec2(0, 0), vec2(1, 0), vec2(0, 1), vec2(1, 1));
 void main() { v_scale = a_scale.x; v_open = a_scale.y; gl_Position = vec4((a_rect.xy + P[gl_VertexID] * a_rect.zw) / u_size * 2.0 - 1.0, 0.0, 1.0); }`;
 
@@ -97,7 +97,7 @@ export const SHADE_FRAGMENT = `${HEAD}${STATUS}
 uniform usampler2DArray u_values;
 uniform int u_layer, u_scheme;
 uniform float u_time, u_shift, u_relief;
-flat in float v_scale; flat in float v_open;
+in float v_scale, v_open;
 layout(location = 0) out vec4 o_color;
 ${COLOUR}
 void main() {
