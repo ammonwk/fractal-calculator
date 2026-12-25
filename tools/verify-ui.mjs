@@ -40,6 +40,7 @@ class FakeServer {
         this.saved = null;
         this.failing = false;
         this.reports = []; // the reasons given in reports of trouble
+        this.fractal = null; // and what the last one said was being drawn
         this.deeds = []; // what people have done
     }
 
@@ -53,7 +54,9 @@ class FakeServer {
         }
         if (name === `loadFractal/${ID}`) return route.fulfill({ json: { encodedState: this.saved } });
         if (name === 'trouble') {
-            this.reports.push(JSON.parse(request.postDataJSON().report).reason);
+            const { reason, fractal } = JSON.parse(request.postDataJSON().report);
+            this.reports.push(reason);
+            this.fractal = fractal;
             return route.fulfill({ json: {} });
         }
         if (name === 'usage') {
@@ -417,18 +420,27 @@ const sections = {
             (await textOf(page, '.failure')).startsWith('This got too much'),
         );
         report('having told the server', server.reports.includes('lost') && server.reports.includes('heavy'));
+        report('and what was being drawn', !!server.fractal?.input);
         await page.click('.failure button');
         await eventually('trying again brings it back', async () => (await isBack()) && !(await page.$('.failure')));
 
         // a GPU that takes orders and does nothing
-        await page.evaluate(() => {
-            window.lost = engine;
-            WebGL2RenderingContext.prototype.readPixels = () => {};
-            engine.gl.getExtension('WEBGL_lose_context').loseContext();
-        });
-        await eventually('one that has gone silent is found out', async () =>
-            (await textOf(page, '.failure')).startsWith('Your browser has lost touch'),
+        const silence = async () => {
+            await page.evaluate(() => {
+                window.readPixels ??= WebGL2RenderingContext.prototype.readPixels;
+                WebGL2RenderingContext.prototype.readPixels = () => {};
+                engine.gl.getExtension('WEBGL_lose_context').loseContext();
+            });
+            await page.waitForFunction(() => document.querySelector('.failure')?.innerText.startsWith('Your browser'));
+        };
+        await silence();
+        report('one that has gone silent is found out', true);
+        await page.evaluate(() => (WebGL2RenderingContext.prototype.readPixels = window.readPixels));
+        await eventually(
+            'and the picture is back once it is',
+            async () => (await isBack()) && !(await page.$('.failure')) && server.reports.includes('revived'),
         );
+        await silence();
         await page.reload();
         await page.waitForFunction(() => window.engine?.presentable);
         report('and the next visit goes on from there', await isBack());

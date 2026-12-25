@@ -65,6 +65,7 @@ export class Compositor {
         const { gl, view, live, animated } = this;
         const layout = scene.live ? { quads: [], used: new Set(), covered: true, still: true } : this.arrange(now, L);
         const { quads, used, covered, still } = layout;
+        this.tiles.shown = this.tiles.frame;
 
         // shading works in screen pixels, so it follows the zoom in steps too small to see
         const look = `${this.scheme}|${this.relief}|${Math.round(view.density * 12)}`;

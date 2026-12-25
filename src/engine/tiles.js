@@ -24,7 +24,8 @@ class Tile {
 
         // what surveys have found
         this.unfinished = false; // some samples were still undecided at `cap`
-        this.mean = undefined; // iterations its escaped samples took on average
+        this.mean = undefined; // iterations its decided samples took on average
+        this.common = undefined; // the same, or what's usual around here if hardly any are decided
         this.hard = undefined; // share of undecided samples
         this.gap = undefined; // the same, unless they're most likely inside the set
         this.late = undefined; // share that escaped only just before the limit
@@ -40,6 +41,7 @@ export class Tiles {
     constructor(gl, view, small) {
         this.view = view;
         this.frame = 0; // counts frames, to tell when tiles were last wanted
+        this.shown = 0; // the last one that put the picture together
         this.levels = new Map();
         this.sorted = null; // levels, finest first
         this.all = new Set();
@@ -140,7 +142,9 @@ export class Tiles {
     }
 
     evict() {
-        const idle = [...this.all].filter((t) => t.slot >= 0 && !t.block && t.seen < this.frame - 1);
+        const idle = [...this.all].filter(
+            (t) => t.slot >= 0 && !t.block && t.seen < Math.min(this.frame - 1, this.shown),
+        );
         const byAge = (a, b) => a.seen - b.seen;
         const trail = new Set(
             idle

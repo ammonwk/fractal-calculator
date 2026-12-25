@@ -57,6 +57,8 @@ Inside the engine, in the order a formula meets them:
 
 **Why it leaves the GPU alone.** Once a picture is finished nothing runs at all, until something moves. Nothing runs while the page is out of sight either: phones cut off apps that draw in the background, and then even a reload doesn't bring the picture back.
 
+**Why phones put up with it.** iPhones cut off a browser that keeps the display waiting for the GPU, and don't take it back until somebody closes it. So no sample is iterated for long in one go, no frame's work can take much longer than planned even if every guess about it is wrong, and since phones can't time their GPU, the page now and then waits for a frame's work and looks at the clock. What takes longest, the black inside of a set, isn't iterated to the end: once a point is so close to a cycle that there's no way back, it's known to be inside.
+
 **What the interface goes by.** The picture is the loud part. Controls that stay are docked to an edge; only what comes and goes sits on top of the picture, and it grows out of whatever opened it. When nobody has moved for a moment, all of it steps aside, and any movement brings it back.
 
 ## Development
@@ -87,7 +89,7 @@ The first two run on every pull request. The others need Chrome and a graphics c
 
 The page counts how many people open it, look around, dive and so on, by the day and without saying who. The admin page at `/manage-fractals` sums up the week.
 
-When the picture is cut off on somebody's device, the page sends a report of what it was doing. To read the latest, with the admin password on stdin: `node tools/troubles.mjs`.
+When the picture is cut off on somebody's device, the page sends a report of what it was doing and drawing. Phones also tell how a long dive went, and that a minute went well. To read the latest, with the admin password on stdin: `node tools/troubles.mjs`.
 
 `deployReact.sh` builds the site and puts it live, or puts the old one back if the new one doesn't answer.
 

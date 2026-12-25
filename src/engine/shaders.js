@@ -167,6 +167,7 @@ uniform int u_scale;      // positions are in units of 2^u_scale
 uniform vec2 u_c;         // the reference's c
 uniform ivec3 u_from0, u_fromZ;   // start, end, loop of the orbit from 0 and of the pixel's own orbit
 uniform bvec2 u_ended;    // whether each of those orbits ended by escaping
+uniform vec2 u_trap;      // how close (log2) to each of them, where it's close to its cycle, there's no way back from
 uniform int u_off[32], u_top;
 uniform vec4 u_first;     // row 0 of the orbit from 0
 ${program.consts.length ? `uniform vec2 u_k[${program.consts.length}];` : ''}
@@ -324,7 +325,11 @@ void main() {
       }
       continue;
     }
-    // special rows: the end of an orbit, or a reference value too small for a float
+    // special rows: a reference value too small for a float, the end of an orbit, or somewhere it is close
+    // to a cycle. There, others may be close enough never to get away again. They could go on getting
+    // closer forever without ever repeating themselves.
+    bool own = ${j ? 'm >= u_fromZ.x' : 'false'}, end = fract(o.z) > 0.4;
+    if (${j ? '' : 'u_top > 0 && '}fract(o.z) > 0.0 && 0.5*log2(max(dot(w, w), 1e-37)) + float(E) < (own ? u_trap.y : u_trap.x)) { status = INSIDE; break; }
     bool anchor = zz < dd, tiny = false;
     vec2 zw = w;
     if (o.z >= 1.0) {
@@ -333,8 +338,7 @@ void main() {
       tiny = Z.z < 0.0 && up < 40;
       if (tiny) { zw = Z.xy * p2(up) + w; anchor = dot(zw, zw) < dot(w, w); }
     }
-    if (anchor || fract(o.z) != 0.0) {
-      bool own = ${j ? 'm >= u_fromZ.x' : 'false'};
+    if (anchor || end) {
       int loop = own ? u_fromZ.z : u_from0.z;
       if (!anchor && loop >= 0) m = loop;
       else if (!anchor && !(own ? u_ended.y : u_ended.x) && dd < 1e-6 * zz) { status = STUCK; break; }
@@ -406,13 +410,14 @@ void main() {
   o_value = uvec2(uint(max(n0 + int(whole), 0)) | (st << 28), part | (lm << 10) | (an << 21));
 }`;
 
+// Nothing here is `flat`, though it might be: Safari has lost the GPU over that.
 export const COMPOSE_VERTEX = `${HEAD}
 layout(location = 0) in vec4 a_rect;    // x0, y0, x1, y1 in pixels from the centre
 layout(location = 1) in vec4 a_tex;     // u, v, size, layer
 layout(location = 2) in vec2 a_look;    // opacity, samples per pixel
 uniform vec2 u_half;
 uniform float u_aspect;
-out vec3 v_uv; flat out vec2 v_look;
+out vec3 v_uv; out vec2 v_look;
 const vec2 P[4] = vec2[4](vec2(0, 0), vec2(1, 0), vec2(0, 1), vec2(1, 1));
 void main() {
   vec2 q = P[gl_VertexID];
@@ -425,7 +430,7 @@ void main() {
 // Averages in linear light over the pixel's footprint, which is what makes fine filaments read as
 // smooth lines instead of speckle.
 export const COMPOSE_FRAGMENT = `${HEAD}
-in vec3 v_uv; flat in vec2 v_look;
+in vec3 v_uv; in vec2 v_look;
 uniform sampler2DArray u_color;
 uniform bool u_screen;     // false when drawing into another texture of ours
 out vec4 o_color;

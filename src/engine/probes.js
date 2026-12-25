@@ -30,7 +30,7 @@ export function answers(gl, queries) {
 }
 
 // What the scheduler wants to know about a finished tile, squeezed into STATS_BITS bits:
-//   0-5  2 log2 of the average iteration count      6-8  share of samples still undecided
+//   0-5  2 log2 of the average iteration count of decided samples    6-8  share of undecided ones
 //   9-10 share that escaped only just before the limit    11  whether part of it is inside the set
 export const STATS_BITS = 12;
 const OPEN = [0, 0.01, 0.04, 0.1, 0.2, 0.35, 0.6, 0.9];
@@ -59,7 +59,7 @@ void main() {
     uint v = texelFetch(u_values, tile.xyz + ivec3((i % 10) * 13 + 5, (i / 10) * 13 + 5, 0), 0).x, n = v & 0x0fffffffu;
     uint st = v >> 28;
     if (st == ESCAPED) { if (n > uint(tile.w) / 2u) late++; sum += float(n); count++; }
-    else if (st == INSIDE) inside++;
+    else if (st == INSIDE) { inside++; sum += float(n); count++; }
     else open++;
   }
   uint mean = uint(min(63.0, 2.0 * log2(1.0 + sum / max(float(count), 1.0))));

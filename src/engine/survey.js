@@ -7,6 +7,7 @@ import { TILE } from './view.js';
 
 const BATCH = 32; // tiles asked about their statistics at once
 const MOST = 64; // room for in STATS_FRAGMENT
+const OUTLASTED = 8; // times as many iterations as usual that make up for not knowing
 
 export class Survey {
     constructor(gl, tiles, detail) {
@@ -48,11 +49,14 @@ export class Survey {
             news = true;
             tiles.forEach((t, i) => {
                 const { mean, open, late, solid } = unpackStats(bits.slice(i * STATS_BITS, (i + 1) * STATS_BITS));
+                const hint = this.hint(t);
                 Object.assign(t, { mean, late, solid, hard: open });
+                t.common = open < 0.9 ? mean : (hint?.common ?? Infinity);
                 if (open > 0 || t.unfinished) t.stale = true; // what its undecided samples look like may change
                 t.unfinished = open > 0;
-                // Undecided samples in or beside solid black are nearly always more of it. Elsewhere they're a gap.
-                t.gap = solid || this.hint(t)?.solid ? 0 : open;
+                // Undecided samples in or beside solid black are nearly always more of it, and so are those that
+                // have outlasted all others many times over. Elsewhere they're a gap.
+                t.gap = solid || hint?.solid || t.cap > OUTLASTED * t.common ? 0 : open;
             });
         }
         return news;
@@ -187,12 +191,20 @@ export class Survey {
         return known ? known.mean * 1.3 + 30 : Infinity;
     }
 
-    /** How many iterations to allow a tile's samples at first. */
-    allowance(t, typical) {
+    /** How many iterations to allow a tile's samples at first. `inside` is about what it takes to know one for being inside. */
+    allowance(t, typical, inside) {
         const p = this.hint(t);
         if (!p) return Math.max(600, 3 * typical) | 0;
         // where most samples ran out, the average only speaks for the easy ones
-        return Math.max(600, 4 * p.mean, p.gap > 0.3 ? 2.5 * p.cap : 0) | 0;
+        return Math.max(600, 4 * p.mean, p.gap > 0.3 ? Math.max(2.5 * p.cap, inside) : 0) | 0;
+    }
+
+    /**
+     * What share of a tile's samples may still be running, however wrong the guesses are. Only a tile that
+     * has been through a run can tell, and from no more than a hundred of its samples.
+     */
+    atMost(t) {
+        return t.cap && t.hard !== undefined ? Math.min(1, 2 * t.hard + 0.05) : 1;
     }
 
     /**

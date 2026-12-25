@@ -131,14 +131,14 @@ export default function Editor({ saved, loading, problem, onRandom }) {
 
     const { input: typed } = fractal;
     useEffect(() => writeDown('equation', typed), [typed]);
-    const cutOff = useRef(null);
-    cutOff.current = () => keepPlace(asSaved());
+    const savedRef = useRef(null);
+    savedRef.current = () => cameraRef.current && asSaved();
     useEffect(
         () =>
-            watchOver(() => {
-                const { input: equation, julia: kind } = fractalRef.current;
-                return { ...cameraRef.current?.engine.describe(), equation, julia: kind };
-            }),
+            watchOver(
+                () => cameraRef.current?.engine.describe(),
+                () => savedRef.current(),
+            ),
         [],
     );
 
@@ -278,7 +278,7 @@ export default function Editor({ saved, loading, problem, onRandom }) {
                 quality={0.5 + (quality / 100) * 0.72}
                 onReady={handleReady}
                 onZoom={handleZoom}
-                onCutOff={() => cutOff.current()}
+                onCutOff={() => keepPlace(savedRef.current())}
                 onGrab={() => {
                     stopDive();
                     if (touch) setHidden(false);

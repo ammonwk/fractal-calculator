@@ -11,6 +11,14 @@ import { TILE } from './view.js';
 const BLOCK = TILE + 4; // the samples of a tile, its border, and one more so gradients exist at the border
 const OVERHEAD = 12; // what a pass over a block costs besides its steps, in steps per sample
 const ROUNDS = 12; // most passes over the working area per frame
+// Phones cut off a browser that keeps the display waiting for the GPU, and nothing helps then but closing
+// it. The display gets its turn between samples, not in the middle of one. So no sample may take more than
+// RUN units in one go, even if it's the only one left, and no frame's work more than LEASH times as long as
+// planned, however wrong the guesses about it are.
+const RUN = 4000;
+const LEASH = 10;
+const WORTHWHILE = 8 * OVERHEAD; // steps for a pass to be mostly about them
+const FEWEST = 16; // and for it to be any use at all
 const PATIENCE = 220; // ms after which a tile is shown though some of its samples aren't done
 const REPEAT = 700; // ms between showing it again while they're still not
 
@@ -58,6 +66,7 @@ export class Refiner {
         this.queue = []; // tiles that want a block
         this.held = false; // whether some tiles wait to hear if they're worth it
         this.cap = 0; // iterations after which a sample is given up on, at this depth
+        this.inside = 0; // and those after which it's clear that one is inside, if known
         this.stamp = 0; // tells one job in a block from the next
         this.pass = 0;
         this.asked = 0; // the frame blocks were last asked whether they're done
@@ -73,7 +82,9 @@ export class Refiner {
      * whether there's more to do.
      */
     advance(now, scene, L, { focus, zooming, moving }) {
-        this.cap = iterationLimit(scene, this.view.zoom);
+        // points inside a Julia set can be told once the orbit of 0 has settled, and a little later at the latest
+        this.inside = scene.program.julia ? 1.2 * (this.references.usable(scene)?.settles || 0) : 0;
+        this.cap = Math.max(iterationLimit(scene, this.view.zoom), Math.ceil(this.inside));
         this.queue = [];
         this.held = false;
         this.plan(scene, L, focus, zooming);
@@ -151,7 +162,7 @@ export class Refiner {
      * level's samples show whether there's any detail here worth a finer look.
      */
     want(scene, level, x, y, priority, rougher) {
-        const { tiles, survey, cap } = this;
+        const { tiles, survey, cap, inside } = this;
         const t = tiles.at(level, x, y);
         t.wanted = tiles.frame;
         if (t.slot >= 0) {
@@ -166,7 +177,7 @@ export class Refiner {
         // Every tile gets a modest iteration allowance first; those with samples still undecided come
         // back for four times as many. Specks and the edges of black areas can wait until everything else
         // is done, but a real gap goes ahead of finer detail.
-        t.goal = Math.min(cap, t.cap ? t.cap * 4 : survey.allowance(t, scene.typical));
+        t.goal = Math.min(cap, t.cap ? Math.max(t.cap * 4, inside) : survey.allowance(t, scene.typical, inside));
         t.priority = priority;
         if (t.cap) t.priority += t.gap > 0.05 ? 0.5 : 8 + Math.log2(t.goal / 600);
         this.queue.push(t);
@@ -181,14 +192,18 @@ export class Refiner {
         const main = programs.kindAt(L, scene);
         const budget = pace.budget(main, scene, moving);
         let spent = 0;
+        let leash = LEASH * budget;
         let blocked = false;
-        for (let round = 0; round < ROUNDS && spent < budget * 0.9; round++) {
+        for (let round = 0; round < ROUNDS && spent < budget * 0.9 && leash > budget * 0.1; round++) {
             blocked = this.fillBlocks(now, scene, (budget - spent) * pace.speed(main, scene) - this.underway());
             if (!blocks.some((b) => b.tile)) break;
             for (const kind of ['direct', 'delta']) {
                 const group = blocks.filter((b) => b.tile && b.kind === kind);
                 const speed = pace.speed(kind, scene);
-                if (group.length) spent += this.iterate(scene, kind, group, (budget - spent) * speed) / speed;
+                if (!group.length) continue;
+                const { cost, most } = this.iterate(scene, kind, group, (budget - spent) * speed, leash * speed);
+                spent += cost / speed;
+                leash -= most / speed;
             }
             for (const b of blocks) if (b.tile && b.steps >= b.cap) this.complete(b, now);
         }
@@ -260,37 +275,43 @@ export class Refiner {
         return { u_org: org, u_dx: 1, u_scale: -L, u_top: Math.log2(furthest) - L <= ref.log2dc ? ref.top : 0 };
     }
 
-    /** Advances a group of blocks by one pass worth about `budget` steps for every sample of a block. Returns how many it was. */
-    iterate(scene, kind, group, budget) {
+    /**
+     * Advances blocks, as many of a group as makes sense, by one pass worth about `budget` steps for every
+     * sample of a block, and no more than `leash` whatever happens. Returns how many it's expected to be,
+     * and may be at most.
+     */
+    iterate(scene, kind, group, budget, leash) {
         const { survey, pace, programs, tiles } = this;
-        const costOf = (steps) =>
-            group.reduce(
-                (sum, b) => sum + OVERHEAD + survey.expect(b.tile, b.steps, Math.min(b.steps + steps, b.cap)),
-                0,
-            );
-        let steps = Math.max(...group.map((b) => b.cap - b.steps));
-        let cost = costOf(steps);
-        if (cost > budget) {
-            steps = Math.max(16, Math.floor((steps * budget) / cost));
-            cost = costOf(steps);
+        const total = (stepsOf) => group.reduce((sum, b) => sum + OVERHEAD + stepsOf(b), 0);
+        const costOf = (steps) => total((b) => survey.expect(b.tile, b.steps, Math.min(b.steps + steps, b.cap)));
+        const mostOf = (steps) => total((b) => survey.atMost(b.tile) * Math.min(steps, b.cap - b.steps));
+        const affordable = () => {
+            let steps = Math.min(RUN / scene.program.weight, Math.max(...group.map((b) => b.cap - b.steps)));
+            const cost = costOf(steps);
+            if (cost > budget) steps *= budget / cost;
+            for (let most = mostOf(steps); most > leash && steps > FEWEST; most = mostOf(steps)) steps *= leash / most;
+            return Math.floor(steps);
+        };
+        let steps = affordable();
+        // some a good way rather than all of them a little, those that were first before the others
+        while (steps < WORTHWHILE && group.length > 1) {
+            group = [...group].sort((a, b) => a.since - b.since).slice(0, group.length >> 1);
+            steps = affordable();
         }
+        steps = Math.max(FEWEST, steps);
+        const planned = { cost: costOf(steps), most: mostOf(steps) };
         const program = programs.get(scene, kind);
         const ask = this.asked !== tiles.frame; // one completion query per block and frame is plenty
         this.asked = tiles.frame;
         this.pass++;
-        pace.spend(kind, scene, cost, program, () => {
+        const draw = () => {
             for (const side of [0, 1]) {
-                this.drawBlocks(
-                    scene,
-                    program,
-                    group.filter((b) => b.side === side && b.lastPass !== this.pass),
-                    side,
-                    steps,
-                    ask,
-                );
+                const from = group.filter((b) => b.side === side && b.lastPass !== this.pass);
+                this.drawBlocks(scene, program, from, side, steps, ask);
             }
-        });
-        return cost;
+        };
+        pace.spend(kind, scene, planned.cost, program, draw, planned.most);
+        return planned;
     }
 
     /** Draws blocks whose latest state is on `side` into the other. */

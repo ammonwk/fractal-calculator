@@ -66,6 +66,25 @@ const CASES = [
         y: '0.1806640625',
         zoom: 8,
     },
+    // their inside comes ever closer to a cycle without ever repeating itself
+    {
+        name: 'Julia inside, 2^21',
+        tex: 'z^2+c',
+        julia: [-0.12, 0.74],
+        x: '0.42668651943119983033751146885288',
+        y: '0.38108643338511740572128886912815',
+        zoom: 20.8,
+        inside: true,
+    },
+    {
+        name: 'Julia inside, 2^60',
+        tex: 'z^2+c',
+        julia: [-0.12, 0.74],
+        x: '0.42668651943119983033751146885288',
+        y: '0.38108643338511740572128886912815',
+        zoom: 60,
+        inside: true,
+    },
 ];
 
 const DIVES = [
@@ -172,9 +191,11 @@ const sections = {
                 );
                 if (!fits([...near, want])) bad++;
             }
+            // what's inside has to be known to be, rather than given up on
+            const unsure = c.inside ? samples.filter((s) => s.status > 2).length : 0;
             // a couple of samples per hundred sit in true chaos, where eight probes can't bracket the answer
             report(
-                checked > 0 && bad <= checked * 0.04,
+                checked > 0 && bad <= checked * 0.04 && !unsure,
                 `exact: ${c.name}`,
                 `${checked - bad}/${checked} samples, orbit ${info.orbit ?? 'not needed'}`,
             );
@@ -237,7 +258,7 @@ const sections = {
             zoom: 2.048,
         });
         await page.close();
-        report(worst < 200, 'strain: sin(z^3.201+c)', `longest frame ${worst.toFixed(0)} ms of GPU work`);
+        report(worst < 80, 'strain: sin(z^3.201+c)', `longest frame ${worst.toFixed(0)} ms of GPU work`);
     },
 
     async slider() {

@@ -8,6 +8,11 @@ export const FIRST_LEVEL = 2; // smallest jump in the table is 2^FIRST_LEVEL ite
 const LOG2_EPS = -22; // relative error allowed per jump
 const NEVER = -1e30; // radius of a jump that is never allowed
 const NO_EXPONENT = -1e7; // exponent of an exact zero
+const TIGHTEST = -80; // smallest trap worth looking for
+const NEARER = [8, 4, 1]; // times closer (log2) to its cycle than the trap is wide that an orbit gets marked
+// marks on rows of an orbit, next to the number of a special row
+const END = 0.5;
+const SETTLED = 0.25;
 
 const lg = (a) => {
     const m = Math.hypot(a[0], a[1]);
@@ -19,7 +24,7 @@ const lg = (a) => {
  * so the worker stays responsive to newer requests.
  */
 export class OrbitBuilder {
-    /** job: {program, P, cx, cy, maxIter, radius, resolution, log2dc}; cx, cy are BigInt at precision P */
+    /** job: {program, P, cx, cy, maxIter, radius, resolution, log2dc, patience}; cx, cy are BigInt at precision P */
     constructor(job) {
         this.job = job;
         this.ctx = new BigContext(job.P);
@@ -64,6 +69,18 @@ export class OrbitBuilder {
         return true;
     }
 
+    /**
+     * Whether an orbit that's long enough is worth going on with. The inside of a Julia set is where
+     * points end up on the same cycle as 0, so that can only be told once it has got there. It gets
+     * `patience` ms more for that.
+     */
+    mayGoOn(p) {
+        const { program, patience = 0 } = this.job;
+        if (!program.julia || p !== this.parts[0]) return false;
+        p.until ??= performance.now() + patience;
+        return performance.now() < p.until;
+    }
+
     advance(p, count) {
         const { P, maxIter, radius, resolution } = this.job;
         const { ctx } = this;
@@ -78,12 +95,13 @@ export class OrbitBuilder {
         }
         const r2 = radius * radius;
         const tolerance = 1n << BigInt(Math.max(0, P - resolution));
+        if (p.x.length > maxIter && !this.mayGoOn(p)) {
+            p.x.length = p.y.length = maxIter + 1; // the rest led nowhere
+            p.done = true;
+            return;
+        }
         for (let i = 0; i < count; i++) {
             const n = p.x.length;
-            if (n > maxIter) {
-                p.done = true;
-                return;
-            }
             try {
                 p.z = p.step(p.z);
             } catch (e) {
@@ -188,8 +206,21 @@ export class OrbitBuilder {
                     this.rare(rare, orbit, m, z || [x, y], { m: a, e: ae }, { m: b, e: be });
                 }
             }
-            orbit[4 * (base + last) + 2] += 0.5; // marks the end of an orbit
-            info.push({ start: base, end: base + last, loop: p.loop < 0 ? -1 : base + p.loop, escaped: p.escaped });
+            orbit[4 * (base + last) + 2] += END;
+            const trap = this.trap(p, cd);
+            const settled = settledRows(p, trap);
+            for (const i of settled) {
+                orbit[4 * (base + i) + 2] += SETTLED;
+                level.r[base + i - 1] = NEVER; // for jumps to stop there
+            }
+            info.push({
+                start: base,
+                end: base + last,
+                loop: p.loop < 0 ? -1 : base + p.loop,
+                escaped: p.escaped,
+                trap: trap - 1,
+                settles: Math.max(0, ...settled),
+            });
             base += n;
         }
         const levels = table ? mergeSteps(level, total, log2dc) : [];
@@ -200,6 +231,27 @@ export class OrbitBuilder {
         }
         delete bla.first;
         return { orbit, ab, rare: new Float32Array(rare.length ? rare : 12), bla, parts: info, total };
+    }
+
+    /**
+     * How close (log2) to an orbit that has settled on a cycle others have to come to never get away
+     * again: closer than that, they're no further away after a round. NEVER if there is no such distance.
+     */
+    trap(p, c) {
+        const { program, log2dc } = this.job;
+        if (p.loop < 0 || !program.analytic || program.hasCut) return NEVER;
+        const size = (v, by = 1) => Math.hypot(...v) / by;
+        const dc = program.julia ? 0 : 2 ** log2dc;
+        const round = [];
+        for (let i = p.loop; i < p.x.length - 1; i++) {
+            const f = jet(program, [p.x[i], p.y[i]], c);
+            const shift = size(f.c) * dc + size(f.cc, 2) * dc * dc;
+            round.push([size(f.z) + size(f.zc) * dc, size(f.zz, 2), size(f.zzz, 6), shift]);
+        }
+        const after = (d) =>
+            round.reduce((e, [one, two, three, shift]) => ((three * e + two) * e + one) * e + shift, d);
+        for (let r = -3; r >= TIGHTEST; r--) if (after(2 ** r) < 0.999 * 2 ** r) return r;
+        return NEVER;
     }
 
     rare(list, orbit, m, z, a, b) {
@@ -304,6 +356,21 @@ export class OrbitBuilder {
         p.cursor = c;
         return c.z;
     }
+}
+
+/** Where an orbit first comes so close to its cycle, in step with where it ends, that others may as well be judged there. */
+function settledRows({ x, y, loop }, trap) {
+    if (loop < 0) return [];
+    const last = x.length - 1;
+    const period = last - loop;
+    const rows = new Set();
+    let i = loop;
+    for (const nearer of NEARER) {
+        const near = 2 ** (trap - nearer);
+        while (i > period && Math.hypot(x[i - period] - x[last], y[i - period] - y[last]) < near) i -= period;
+        if (i < loop) rows.add(i);
+    }
+    return rows;
 }
 
 const ZERO_FE = { m: [0, 0], e: -Infinity };

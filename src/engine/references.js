@@ -7,6 +7,7 @@ import { offset } from './view.js';
 const REACH = 6000; // furthest a reference may be from the centre of the view, in pixels
 const SPARE_BITS = 56; // precision it needs beyond that of a pixel
 const MOST_ITERATIONS = 4e6;
+const PATIENCE = 150; // ms that a Julia set gets to show what becomes of its inside
 const HURRY = 400; // ms an orbit for a changing formula is waited for before it's overtaken by a newer one
 
 export class References {
@@ -85,6 +86,7 @@ export class References {
             maxIter: Math.min(MOST_ITERATIONS, Math.max(2048, 2 * maxIter)),
             resolution: Math.ceil(density) + 40,
             log2dc: Math.log2(Math.hypot(width, height) / 2) - density + 1.2,
+            patience: PATIENCE,
         };
         this.pending = {
             id: ++this.id,
@@ -136,6 +138,7 @@ export class References {
             length: own.end - own.start,
             complete: parts.every((q) => q.escaped || q.loop >= 0),
             top: bla.top,
+            settles: fromZero.settles, // how many iterations it takes until others can be told to share its fate
             uniforms: {
                 ...textures,
                 u_off: offsets,
@@ -143,6 +146,7 @@ export class References {
                 u_fromZ: path(own),
                 u_first: [...orbit.subarray(0, 4)],
                 u_ended: [+fromZero.escaped, +own.escaped],
+                u_trap: [fromZero.trap, own.trap],
             },
         };
     }
