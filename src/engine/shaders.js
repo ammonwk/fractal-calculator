@@ -224,13 +224,30 @@ void main() {
   bool split = g_cut;
   rescale();
   vec2 c = u_c + pos * s0;
-  vec4 o = at(u_orbit, m);  // reference z; which special row applies, + 0.5 at an orbit's end; jump radius
+  vec4 o = m >= 0 ? at(u_orbit, m) : vec4(0.0);  // reference z; which special row applies, + 0.5 at an orbit's end; jump radius
   ${hoisted}
-  vec2 z = o.xy + s*w, last = z;
+  vec2 z = m >= 0 ? o.xy + s*w : w, last = z;
+  // whether the orbit of 0 is a reference at all: a formula with a pole at 0 leaves it no rows
+  bool from0 = !(u_from0.x == u_from0.y && u_ended.x);
   float zz = 0.0, dd = s*s*dot(w, w);
   int goal = n + u_steps;
   while (n < goal) {
     if (n >= u_maxIter) { status = CAPPED; break; }
+${
+    j
+        ? `if (m < 0) {
+      // on its own: the pixel is far from the reference, or there is no reference left
+      last = w;
+      w = straight(w, c);
+      z = w;
+      n++;
+      if (beyond(dot(w, w), u_R2)) { status = ESCAPED; break; }
+      if (w == ws) { status = INSIDE; break; }
+      if ((++turns & (turns - 1)) == 0) ws = w;
+      continue;
+    }`
+        : ''
+}
     float size = max(0.5*log2(dot(w, w)) + float(E), -1e29);
     if (o.w > size && u_top > 0) {
       // jump: the difference is still small enough for the precomputed polynomial
@@ -256,34 +273,85 @@ void main() {
     } else ${
         d.hasRest
             ? `if (o.z >= 1.0) {
-      // near a critical point the derivative is far smaller than a float next to 1 can show
+      // a special row: near a critical point the derivative is far smaller than a float next to 1
+      // can show, or its rounded reference value spoils the formula's own difference rules
       ${program.hasCut ? 'g_cut = split;' : ''}
-      int r = 3 * int(o.z) - 3;
-      vec4 A = at(u_rare, r + 1), B = at(u_rare, r + 2);
-      vec2 q = restDelta(o.xy, w);
-      int e1 = int(A.z) + E, e2 = int(B.z) + u_scale, e3 = 2 * E, e = max(max(e1, e2), e3);
-      w = cmul(A.xy, w) * p2(e1 - e)${j ? '' : ' + cmul(B.xy, pos) * p2(e2 - e)'} + q * p2(e3 - e);
-      E = e;
-      normalize_w(); rescale();
-      m++; n++;
-      last = z;
-      o = at(u_orbit, m);
-      vec2 d = s * w;
-      z = o.xy + d;
-      zz = dot(z, z); dd = dot(d, d);
-      ${program.hasCut ? `if (g_cut) { z = straight(last, c); w = z - o.xy; E = 0; rescale(); zz = dot(z, z); dd = dot(w, w); }` : ''}
+      int r = 4 * int(o.z) - 4;
+      vec4 A = at(u_rare, r + 1), B = at(u_rare, r + 2), T = at(u_rare, r + 3);
+      bool taylor = T.w > -1e29;
+      // beyond a Taylor radius, or when the pixel's value dominates a tiny reference, the formula
+      // itself is well conditioned and evaluates the step more safely than a difference would
+      bool direct = ${j ? '(taylor ? !(size < T.w) : (dot(o.xy, o.xy) == 0.0 || size > 0.5*log2(dot(o.xy, o.xy)) + 1.0))' : 'false'};
+      if (direct) {
+        last = z;
+        z = straight(z, c);
+        n++;
+        m++;
+        o = at(u_orbit, m);
+        zz = dot(z, z);
+        if (beyond(zz, u_R2)) { status = ESCAPED; break; }
+        float od = dot(o.xy, o.xy);
+        if (fract(o.z) > 0.4 || od > 1e4 * zz) {
+          // the reference value is far too large to subtract the pixel from without losing it
+          w = z; E = 0;
+          if (from0) { m = u_from0.x; o = at(u_orbit, m); dd = dot(w, w); rescaleBy(1.0, s0); continue; }
+          m = -1; ws = vec2(1e30, 1e30); Es = 0; turns = 0;
+          rescaleBy(1.0, s0);
+          continue;
+        }
+        w = z - o.xy;
+        E = 0; rescaleBy(1.0, s0);
+        dd = dot(w, w);
+      } else {
+        vec2 q;
+        int e3;
+        if (taylor) { q = cmul(T.xy, csqr(w)); e3 = int(T.z) + 2 * E; }
+        else { q = restDelta(o.xy, w); e3 = 2 * E; }
+        int e1 = int(A.z) + E, e2 = int(B.z) + u_scale, e = max(max(e1, e2), e3);
+        w = cmul(A.xy, w) * p2(e1 - e)${j ? '' : ' + cmul(B.xy, pos) * p2(e2 - e)'} + q * p2(e3 - e);
+        E = e;
+        normalize_w(); rescale();
+        m++; n++;
+        last = z;
+        o = at(u_orbit, m);
+        vec2 d = s * w;
+        z = o.xy + d;
+        zz = dot(z, z); dd = dot(d, d);
+        ${program.hasCut ? `if (g_cut) { z = straight(last, c); w = z - o.xy; E = 0; rescale(); zz = dot(z, z); dd = dot(w, w); }` : ''}
+      }
     } else `
             : ''
     }{
       // a burst of bare steps, until something needs attention
       int n0 = n - m, stop = min(m + ${BURST}, u_maxIter - n0);
+      bool left = false;
       ${d.exact ? 'vec2 slope = pos * p2(u_scale - E);' : ''}
       do {
         ${program.hasCut ? 'g_cut = split;' : ''}
         last = z;
         ${
             general
-                ? `if (dd > 0.05) {
+                ? j
+                    ? `if (dd > 0.05) {
+          // far from the reference there's nothing to cancel, so iterate the pixel itself from here
+          // (unless the orbit of 0 can take it back and keep its precision)
+          if (!from0) {
+            n = n0 + m;
+            w = z; E = 0; m = -1; ws = vec2(1e30, 1e30); Es = 0; turns = 0;
+            rescaleBy(1.0, s0);
+            left = true;
+            break;
+          }
+          z = straight(z, c);
+          m++;
+          o = at(u_orbit, m);
+          w = z - o.xy;
+          if (E != 0) { E = 0; rescaleBy(1.0, s0); ${d.exact ? 'slope = pos * s0;' : ''} }
+          zz = dot(z, z); dd = dot(w, w);
+          ${program.hasCut ? 'g_cut = false;' : ''}
+          continue;
+        }`
+                    : `if (dd > 0.05) {
           // far from the reference there's nothing to cancel, so just evaluate the formula
           z = straight(z, c);
           m++;
@@ -308,6 +376,7 @@ void main() {
         z = o.xy + d;
         zz = dot(z, z); dd = dot(d, d);
       } while (m < stop && zz <= u_R2 && zz >= dd && o.z == 0.0 && !(o.w > size)${program.hasCut ? ' && !g_cut' : ''});
+      if (left) continue;
       n = n0 + m;
       ${program.hasCut ? `if (g_cut) { z = straight(last, c); w = z - o.xy; E = 0; rescale(); zz = dot(z, z); dd = dot(w, w); }` : ''}
       float big = max(abs(w.x), abs(w.y));
@@ -317,8 +386,8 @@ void main() {
     if (o.z == 0.0) {
       // Closer to 0 than to the reference? Then restart from the orbit of 0, where precision is plentiful.
       if (zz < dd) {
-        w = z; E = 0; m = u_from0.x; o = u_first;
-        rescaleBy(1.0, s0);
+        if (from0 || ${!j}) { w = z; E = 0; m = u_from0.x; o = u_first; rescaleBy(1.0, s0); }
+        else { w = z; E = 0; m = -1; ws = vec2(1e30, 1e30); Es = 0; turns = 0; rescaleBy(1.0, s0); }
         // landing on exactly the same state twice means it cycles forever: inside the set
         if (w == ws && Es == 0) { status = INSIDE; break; }
         if ((++turns & (turns - 1)) == 0) { ws = w; Es = 0; }
@@ -333,7 +402,7 @@ void main() {
     bool anchor = zz < dd, tiny = false;
     vec2 zw = w;
     if (o.z >= 1.0) {
-      vec4 Z = at(u_rare, 3 * int(o.z) - 3);
+      vec4 Z = at(u_rare, 4 * int(o.z) - 4);
       int up = int(Z.z) - E;
       tiny = Z.z < 0.0 && up < 40;
       if (tiny) { zw = Z.xy * p2(up) + w; anchor = dot(zw, zw) < dot(w, w); }
@@ -342,12 +411,15 @@ void main() {
       int loop = own ? u_fromZ.z : u_from0.z;
       if (!anchor && loop >= 0) m = loop;
       else if (!anchor && !(own ? u_ended.y : u_ended.x) && dd < 1e-6 * zz) { status = STUCK; break; }
-      else { if (tiny) w = zw; else { w = z; E = 0; } m = u_from0.x; }
-      if (tiny || E != 0) normalize_w();
+      else if (from0 || ${!j}) { if (tiny) w = zw; else { w = z; E = 0; } m = u_from0.x; }
+      else { w = z; E = 0; m = -1; ws = vec2(1e30, 1e30); Es = 0; turns = 0; }
+      if (m >= 0 && (tiny || E != 0)) normalize_w();
       rescale();
-      if (w == ws && E == Es) { status = INSIDE; break; }
-      if ((++turns & (turns - 1)) == 0) { ws = w; Es = E; }
-      o = at(u_orbit, m);
+      if (m >= 0) {
+        if (w == ws && E == Es) { status = INSIDE; break; }
+        if ((++turns & (turns - 1)) == 0) { ws = w; Es = E; }
+        o = at(u_orbit, m);
+      }
     }
   }
   if (status == RUN && n >= u_maxIter) status = CAPPED;

@@ -409,3 +409,144 @@ export function bigDerivative(program, ctx, z, c) {
     });
     return [dz[root], dc[root]];
 }
+
+/**
+ * Value and derivatives of the formula at full precision, up to third order in z and second in c.
+ * Same fields as `jet` in jets.js; used where doubles lose too much to cancellation (near a pole of
+ * an inner fraction, or near a critical point).
+ */
+export function bigJet(program, ctx, z, c) {
+    const { nodes, consts, root } = program;
+    const { one } = ctx;
+    const ZERO = [0n, 0n];
+    const ONE = [one, 0n];
+    const TWO = [2n * one, 0n];
+    const HALF = [one >> 1n, 0n];
+    const NEG_HALF = [-(one >> 1n), 0n];
+    const NEG_THREE_HALVES = [-((3n * one) >> 1n), 0n];
+    const isZero = (a) => a[0] === 0n && a[1] === 0n;
+    const add = (a, b) => [a[0] + b[0], a[1] + b[1]];
+    const sub = (a, b) => [a[0] - b[0], a[1] - b[1]];
+    const neg = (a) => [-a[0], -a[1]];
+    const mul = (a, b) => (isZero(a) || isZero(b) ? ZERO : ctx.mul(a, b));
+    const div = (a, b) => ctx.div(a, b);
+    const scale = (a, k) => [a[0] * k, a[1] * k];
+    const J = new Array(nodes.length);
+    nodes.forEach((n, i) => {
+        const a = J[n.a];
+        const b = J[n.b];
+        let r;
+        switch (n.op) {
+            case 'z':
+                r = { v: z, z: ONE, c: ZERO, zz: ZERO, zzz: ZERO, zc: ZERO, cc: ZERO };
+                break;
+            case 'c':
+                r = { v: c, z: ZERO, c: ONE, zz: ZERO, zzz: ZERO, zc: ZERO, cc: ZERO };
+                break;
+            case 'const':
+                r = { v: ctx.complex(consts[n.k].value), z: ZERO, c: ZERO, zz: ZERO, zzz: ZERO, zc: ZERO, cc: ZERO };
+                break;
+            case 'add':
+            case 'sub': {
+                const f = n.op === 'add' ? add : sub;
+                r = {
+                    v: f(a.v, b.v),
+                    z: f(a.z, b.z),
+                    c: f(a.c, b.c),
+                    zz: f(a.zz, b.zz),
+                    zzz: f(a.zzz, b.zzz),
+                    zc: f(a.zc, b.zc),
+                    cc: f(a.cc, b.cc),
+                };
+                break;
+            }
+            case 'mul':
+                r = {
+                    v: mul(a.v, b.v),
+                    z: add(mul(a.z, b.v), mul(a.v, b.z)),
+                    c: add(mul(a.c, b.v), mul(a.v, b.c)),
+                    zz: add(add(mul(a.zz, b.v), scale(mul(a.z, b.z), 2n)), mul(a.v, b.zz)),
+                    zzz: add(add(mul(a.zzz, b.v), mul(a.v, b.zzz)), scale(add(mul(a.zz, b.z), mul(a.z, b.zz)), 3n)),
+                    zc: add(add(mul(a.zc, b.v), mul(a.z, b.c)), add(mul(a.c, b.z), mul(a.v, b.zc))),
+                    cc: add(add(mul(a.cc, b.v), scale(mul(a.c, b.c), 2n)), mul(a.v, b.cc)),
+                };
+                break;
+            case 'div': {
+                const q = div(a.v, b.v);
+                const qz = div(sub(a.z, mul(q, b.z)), b.v);
+                const qc = div(sub(a.c, mul(q, b.c)), b.v);
+                const qzz = div(sub(sub(a.zz, scale(mul(qz, b.z), 2n)), mul(q, b.zz)), b.v);
+                const qzzz = div(sub(sub(a.zzz, scale(add(mul(qzz, b.z), mul(qz, b.zz)), 3n)), mul(q, b.zzz)), b.v);
+                const qzc = div(sub(sub(a.zc, add(mul(qz, b.c), mul(qc, b.z))), mul(q, b.zc)), b.v);
+                const qcc = div(sub(sub(a.cc, scale(mul(qc, b.c), 2n)), mul(q, b.cc)), b.v);
+                r = { v: q, z: qz, c: qc, zz: qzz, zzz: qzzz, zc: qzc, cc: qcc };
+                break;
+            }
+            default: {
+                let v;
+                let g;
+                let h;
+                let k;
+                switch (n.op) {
+                    case 'neg':
+                        v = neg(a.v);
+                        g = [-one, 0n];
+                        h = k = ZERO;
+                        break;
+                    case 'sqr':
+                        v = mul(a.v, a.v);
+                        g = scale(a.v, 2n);
+                        h = TWO;
+                        k = ZERO;
+                        break;
+                    case 'exp':
+                        v = g = h = k = ctx.exp(a.v);
+                        break;
+                    case 'log':
+                        v = ctx.log(a.v);
+                        g = div(ONE, a.v);
+                        h = neg(mul(g, g));
+                        k = scale(mul(h, g), -2n);
+                        break;
+                    case 'sin':
+                        v = ctx.sin(a.v);
+                        g = ctx.cos(a.v);
+                        h = neg(v);
+                        k = neg(g);
+                        break;
+                    case 'cos':
+                        v = ctx.cos(a.v);
+                        g = neg(ctx.sin(a.v));
+                        h = neg(v);
+                        k = neg(g);
+                        break;
+                    case 'sqrt':
+                        v = ctx.sqrt(a.v);
+                        g = div(HALF, v);
+                        h = div(mul(NEG_HALF, g), a.v);
+                        k = div(mul(NEG_THREE_HALVES, h), a.v);
+                        break;
+                    case 'pow':
+                        v = ctx.pow(a.v, b.v);
+                        g = div(mul(b.v, v), a.v);
+                        h = div(mul(sub(b.v, ONE), g), a.v);
+                        k = div(mul(sub(b.v, TWO), h), a.v);
+                        break;
+                    default:
+                        throw new Error(`no big jet for ${n.op}`);
+                }
+                r = {
+                    v,
+                    z: mul(g, a.z),
+                    c: mul(g, a.c),
+                    zz: add(mul(g, a.zz), mul(h, mul(a.z, a.z))),
+                    zzz: add(add(mul(g, a.zzz), scale(mul(h, mul(a.z, a.zz)), 3n)), mul(k, mul(a.z, mul(a.z, a.z)))),
+                    zc: add(mul(g, a.zc), mul(h, mul(a.z, a.c))),
+                    cc: add(mul(g, a.cc), mul(h, mul(a.c, a.c))),
+                };
+            }
+        }
+        J[i] = r;
+    });
+    return J[root];
+}

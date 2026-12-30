@@ -11,7 +11,8 @@ const mul = (a, b) => (isZero(a) || isZero(b) ? ZERO : C.mul(a, b));
 const add = (a, b) => (isZero(a) ? b : isZero(b) ? a : C.add(a, b));
 const scale = (a, s) => [a[0] * s, a[1] * s];
 
-export function jet(program, z, c) {
+/** Every node's jet, for callers that need to know where cancellation happened. */
+export function jetNodes(program, z, c) {
     const J = new Array(program.nodes.length);
     program.nodes.forEach((n, i) => {
         const a = J[n.a];
@@ -147,5 +148,105 @@ export function jet(program, z, c) {
         }
         J[i] = r;
     });
-    return J[program.root];
+    return J;
+}
+
+export function jet(program, z, c) {
+    return jetNodes(program, z, c)[program.root];
+}
+
+// The formula's node values at a point, in double precision.
+function valuesAt(program, z, c) {
+    const { nodes, consts } = program;
+    const v = new Array(nodes.length);
+    nodes.forEach((n, i) => {
+        const a = v[n.a];
+        const b = v[n.b];
+        switch (n.op) {
+            case 'z':
+                v[i] = z;
+                break;
+            case 'c':
+                v[i] = c;
+                break;
+            case 'const':
+                v[i] = consts[n.k].value;
+                break;
+            case 'add':
+                v[i] = C.add(a, b);
+                break;
+            case 'sub':
+                v[i] = C.sub(a, b);
+                break;
+            case 'mul':
+                v[i] = C.mul(a, b);
+                break;
+            case 'div':
+                v[i] = C.div(a, b);
+                break;
+            case 'part':
+                v[i] = [a[0] / b[0], a[1] / b[1]];
+                break;
+            case 'neg':
+                v[i] = C.neg(a);
+                break;
+            case 'sqr':
+                v[i] = C.mul(a, a);
+                break;
+            case 'exp':
+                v[i] = C.exp(a);
+                break;
+            case 'log':
+                v[i] = C.log(a);
+                break;
+            case 'sin':
+                v[i] = C.sin(a);
+                break;
+            case 'cos':
+                v[i] = C.cos(a);
+                break;
+            case 'sqrt':
+                v[i] = C.sqrt(a);
+                break;
+            case 'pow':
+                v[i] = C.pow(a, b);
+                break;
+            case 'abs':
+                v[i] = [C.abs(a), 0];
+                break;
+            case 'conj':
+                v[i] = [a[0], -a[1]];
+                break;
+            case 're':
+                v[i] = [a[0], 0];
+                break;
+            case 'im':
+                v[i] = [a[1], 0];
+                break;
+            default:
+                throw new Error(`no value for ${n.op}`);
+        }
+    });
+    return v;
+}
+
+/**
+ * Whether the formula's own node values come out materially different when its input is rounded to
+ * the float32 a shader reference row holds. Near a pole of an inner fraction that rounding can be
+ * amplified until the difference rules, which evaluate those nodes at the rounded value, are wrong.
+ */
+export function spoiled(program, z, c, J) {
+    const zr = [Math.fround(z[0]), Math.fround(z[1])];
+    if (zr[0] === z[0] && zr[1] === z[1]) return false;
+    const v = valuesAt(program, zr, c);
+    for (let i = 0; i < J.length; i++) {
+        const t = J[i].v;
+        const g = v[i];
+        if (!t.every(Number.isFinite) || !g.every(Number.isFinite)) return true;
+        const d = Math.hypot(g[0] - t[0], g[1] - t[1]);
+        if (d === 0) continue;
+        const s = Math.hypot(t[0], t[1]);
+        if (s > 0 ? d > 2 ** -12 * s : d > 2 ** -12 * J[i].mv) return true;
+    }
+    return false;
 }

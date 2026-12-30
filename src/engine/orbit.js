@@ -1,8 +1,8 @@
 // Builds everything the GPU needs to draw a neighbourhood of one point at any depth: the exact orbit
 // of that point (rounded to floats), the formula's derivatives along it, and a table of polynomial
 // approximations, dz' = A dz + D dz^2 + B dc, that let nearby pixels jump many iterations at once.
-import { BigContext, Escaped, bigDerivative, bigEvaluator, toFloatExp, toNumber } from './bigfixed.js';
-import { jet } from './jets.js';
+import { BigContext, Escaped, bigDerivative, bigEvaluator, bigJet, toFloatExp, toNumber } from './bigfixed.js';
+import { jet, jetNodes, spoiled } from './jets.js';
 
 export const FIRST_LEVEL = 2; // smallest jump in the table is 2^FIRST_LEVEL iterations
 const LOG2_EPS = -22; // relative error allowed per jump
@@ -18,6 +18,17 @@ const lg = (a) => {
     const m = Math.hypot(a[0], a[1]);
     return m === 0 ? -Infinity : Math.log2(m);
 };
+// x < y, with an exact zero (-Infinity) on either side. Zero has no magnitude to compare.
+const below = (x, y) => x === -Infinity || (y !== -Infinity && x < y);
+// A BigInt complex value as a float mantissa and a power of two, as the GPU tables store it.
+const fe = (v, P) => {
+    const fx = toFloatExp(v[0], P);
+    const fy = toFloatExp(v[1], P);
+    const e = Math.max(fx.e, fy.e);
+    if (e === -Infinity) return { m: [0, 0], e: -Infinity };
+    return { m: [fx.m * 2 ** (fx.e - e) || 0, fy.m * 2 ** (fy.e - e) || 0], e };
+};
+const lgFe = (v) => (v.e === -Infinity ? -Infinity : Math.log2(Math.hypot(v.m[0], v.m[1])) + v.e);
 
 /**
  * Resumable orbit computation. `run(ms)` works for about that long and returns true when finished,
@@ -185,7 +196,10 @@ export class OrbitBuilder {
                 level.be[m] = be;
                 level.dm[2 * m] = d.d[0];
                 level.dm[2 * m + 1] = d.d[1];
-                level.r[m] = Math.min(d.r, lg([x, y]) - 2); // beyond this a pixel might pass closer to 0 than to the reference
+                level.de[m] = d.de;
+                // beyond a jump's radius a pixel might pass closer to 0 than to the reference; a row whose
+                // rounded value spoils the formula is never jumped from, and taken one step at a time instead
+                level.r[m] = d.unsafe ? NEVER : Math.min(d.r, lg([x, y]) - 2);
                 if (ab) {
                     ab[4 * m] = a[0] * 2 ** ae;
                     ab[4 * m + 1] = a[1] * 2 ** ae;
@@ -196,6 +210,7 @@ export class OrbitBuilder {
                 const lb = lg(b) + be;
                 // at index 0 the derivative is exactly 0, which only matters once differences outgrow a float's range
                 if (
+                    d.unsafe ||
                     (i === 0 && log2dc < -90) ||
                     (i > 0 && la < -40) ||
                     la > 60 ||
@@ -203,7 +218,15 @@ export class OrbitBuilder {
                     (i > 0 && Math.abs(x) < 1e-18 && Math.abs(y) < 1e-18)
                 ) {
                     const z = i === 0 ? (program.julia && base > 0 ? p.c : [0n, 0n]) : p.tiny.get(i);
-                    this.rare(rare, orbit, m, z || [x, y], { m: a, e: ae }, { m: b, e: be });
+                    this.rare(
+                        rare,
+                        orbit,
+                        m,
+                        z || [x, y],
+                        { m: a, e: ae },
+                        { m: b, e: be },
+                        d.unsafe ? { m: d.d, e: d.de, radius: d.taylor } : null,
+                    );
                 }
             }
             orbit[4 * (base + last) + 2] += END;
@@ -230,7 +253,7 @@ export class OrbitBuilder {
             for (let j = 0; j < bla.first.length; j++) orbit[4 * (1 + (j << FIRST_LEVEL)) + 3] = bla.first[j];
         }
         delete bla.first;
-        return { orbit, ab, rare: new Float32Array(rare.length ? rare : 12), bla, parts: info, total };
+        return { orbit, ab, rare: new Float32Array(rare.length ? rare : 16), bla, parts: info, total };
     }
 
     /**
@@ -254,8 +277,10 @@ export class OrbitBuilder {
         return NEVER;
     }
 
-    rare(list, orbit, m, z, a, b) {
-        orbit[4 * m + 2] = list.length / 12 + 1;
+    // Four vec4s per special row: the row's z, then f_z and f_c with their exponents, then the second
+    // z-derivative coefficient and its safe Taylor radius (NEVER when the formula's own rules are fine).
+    rare(list, orbit, m, z, a, b, exact = null) {
+        orbit[4 * m + 2] = list.length / 16 + 1;
         let zm;
         let ze;
         if (typeof z[0] === 'bigint') {
@@ -269,7 +294,25 @@ export class OrbitBuilder {
             zm = z;
         }
         const e = (v) => ((v.m[0] === 0 && v.m[1] === 0) || v.e === -Infinity ? NO_EXPONENT : v.e);
-        list.push(zm[0], zm[1], ze, 0, a.m[0], a.m[1], e(a), 0, b.m[0], b.m[1], e(b), 0);
+        const d = exact?.m ?? [0, 0];
+        list.push(
+            zm[0],
+            zm[1],
+            ze,
+            0,
+            a.m[0],
+            a.m[1],
+            e(a),
+            0,
+            b.m[0],
+            b.m[1],
+            e(b),
+            0,
+            d[0],
+            d[1],
+            exact ? e(exact) : NO_EXPONENT,
+            exact ? exact.radius : NEVER,
+        );
     }
 
     // K z^n + g(c): closed forms instead of a general derivative pass
@@ -280,7 +323,7 @@ export class OrbitBuilder {
         const n = Math.round(Math.hypot(...one.zz) / Math.hypot(...one.z)) + 1;
         const kn = one.z;
         const b = one.c;
-        const ccOk = lg(one.cc) + log2dc - 1 < LOG2_EPS + lg(b);
+        const ccOk = below(lg(one.cc) + log2dc - 1, LOG2_EPS + lg(b));
         return (x, y) => {
             let px = 1;
             let py = 0;
@@ -300,47 +343,132 @@ export class OrbitBuilder {
                       ? [(a[0] * x + a[1] * y) * k, (a[1] * x - a[0] * y) * k]
                       : [0, 0];
             const r = !ccOk ? -Infinity : n === 2 ? 0 : 0.5 * (LOG2_EPS + Math.log2((6 * m2) / ((n - 1) * (n - 2))));
-            return { a, ae: 0, b, be: 0, d, r };
+            return { a, ae: 0, b, be: 0, d, de: 0, r, taylor: NEVER, unsafe: false };
         };
     }
 
     derivatives(p, i, cd) {
         const { program, log2dc } = this.job;
-        const j = jet(program, [p.x[i], p.y[i]], cd);
+        const z = [p.x[i], p.y[i]];
+        if (!program.julia) {
+            // With a varying c the pixel difference lives partly in c too; keep the proven path
+            const j = jet(program, z, cd);
+            let a = j.z;
+            let ae = 0;
+            const b = j.c;
+            const be = 0;
+            if (!(Math.hypot(a[0], a[1]) > 2 ** -22 * j.m)) {
+                try {
+                    const [dz] = bigDerivative(program, this.ctx, this.replay(p, i), p.c);
+                    const fa = fe(dz, this.job.P);
+                    a = fa.m;
+                    ae = fa.e === -Infinity ? 0 : fa.e;
+                } catch (e) {
+                    if (!(e instanceof Escaped)) throw e;
+                }
+            }
+            const bad = !a.every(Number.isFinite) || !b.every(Number.isFinite);
+            if (bad) {
+                return {
+                    a: a.every(Number.isFinite) ? a : [0, 0],
+                    ae,
+                    b: b.every(Number.isFinite) ? b : [0, 0],
+                    be,
+                    d: [0, 0],
+                    de: 0,
+                    r: -Infinity,
+                    taylor: NEVER,
+                    unsafe: false,
+                };
+            }
+            const la = lg(a) + ae;
+            const lb = lg(b) + be;
+            const ok = below(lg(j.zc) + log2dc, LOG2_EPS + la) && below(lg(j.cc) - 1 + log2dc, LOG2_EPS + lb);
+            const r = ok ? Math.min(0.5 * (LOG2_EPS + la - lg(j.zzz) + Math.log2(6)), -3) : -Infinity;
+            return {
+                a,
+                ae,
+                b,
+                be,
+                d: [j.zz[0] / 2, j.zz[1] / 2],
+                de: 0,
+                r: Number.isNaN(r) ? -Infinity : r,
+                taylor: NEVER,
+                unsafe: false,
+            };
+        }
+        const J = jetNodes(program, z, cd);
+        const j = J[program.root];
+        // a node whose value is much smaller than its terms means the formula cancels there; the
+        // shader's rounded float32 reference can then land on the wrong side of an inner pole
+        const cancels = J.some((n) => n.mv > 0 && !(Math.hypot(n.v[0], n.v[1]) > 2 ** -12 * n.mv));
+        const unsafe = cancels && spoiled(program, z, cd, J);
+        const steep = !(Math.hypot(j.z[0], j.z[1]) > 2 ** -22 * j.m);
         let a = j.z;
         let ae = 0;
-        const b = j.c;
-        const be = 0;
-        if (!(Math.hypot(a[0], a[1]) > 2 ** -22 * j.m)) {
-            // Close to a critical point: the double-precision derivative is mostly rounding error.
+        let b = j.c;
+        let be = 0;
+        let d = [j.zz[0] / 2, j.zz[1] / 2];
+        let de = 0;
+        let lzzz = lg(j.zzz);
+        let lzc = lg(j.zc);
+        let lcc = lg(j.cc);
+        if (steep || unsafe) {
+            // Close to a critical point or a pole of an inner fraction, doubles cancel; redo the whole
+            // jet at full precision
             try {
-                const [dz] = bigDerivative(program, this.ctx, this.replay(p, i), p.c);
-                const fx = toFloatExp(dz[0], this.job.P);
-                const fy = toFloatExp(dz[1], this.job.P);
-                const e = Math.max(fx.e, fy.e);
-                a = e === -Infinity ? [0, 0] : [fx.m * 2 ** (fx.e - e) || 0, fy.m * 2 ** (fy.e - e) || 0];
-                ae = e === -Infinity ? 0 : e;
+                const k = bigJet(program, this.ctx, this.replay(p, i), p.c);
+                const fa = fe(k.z, this.job.P);
+                const fb = fe(k.c, this.job.P);
+                const fzz = fe(k.zz, this.job.P);
+                a = fa.m;
+                ae = fa.e === -Infinity ? 0 : fa.e;
+                b = fb.m;
+                be = fb.e === -Infinity ? 0 : fb.e;
+                d = fzz.m;
+                de = fzz.e === -Infinity ? 0 : fzz.e - 1;
+                lzzz = lgFe(fe(k.zzz, this.job.P));
+                lzc = lgFe(fe(k.zc, this.job.P));
+                lcc = lgFe(fe(k.cc, this.job.P));
             } catch (e) {
                 if (!(e instanceof Escaped)) throw e;
             }
         }
         // z^1.2 and the like have no derivative at 0; the shader treats that point as a special case
-        const bad = !a.every(Number.isFinite) || !b.every(Number.isFinite);
-        if (bad) {
+        const finite = a.every(Number.isFinite) && b.every(Number.isFinite);
+        if (!finite) {
             return {
                 a: a.every(Number.isFinite) ? a : [0, 0],
                 ae,
                 b: b.every(Number.isFinite) ? b : [0, 0],
                 be,
                 d: [0, 0],
+                de: 0,
                 r: -Infinity,
+                taylor: -120,
+                unsafe: false,
             };
         }
         const la = lg(a) + ae;
-        const lb = lg(b);
-        const ok = lg(j.zc) + log2dc < LOG2_EPS + la && lg(j.cc) - 1 + log2dc < LOG2_EPS + lb;
-        const r = ok ? Math.min(0.5 * (LOG2_EPS + la - lg(j.zzz) + Math.log2(6)), -3) : -Infinity;
-        return { a, ae, b, be, d: [j.zz[0] / 2, j.zz[1] / 2], r: Number.isNaN(r) ? -Infinity : r };
+        const lb = lg(b) + be;
+        const ok = below(lzc + log2dc, LOG2_EPS + la) && below(lcc - 1 + log2dc, LOG2_EPS + lb);
+        const cubic = 0.5 * (LOG2_EPS + la - lzzz + Math.log2(6));
+        const r = ok ? Math.min(cubic, -3) : -Infinity;
+        // A row the rounded reference spoils is stepped with its quadratic Taylor polynomial while the
+        // difference is inside the cubic term's radius, and directly from the pixel's own value beyond it.
+        // Jumps never start from it, so the one dangerous step is always taken one row at a time.
+        const taylor = Number.isFinite(cubic) ? Math.min(cubic, -3) : cubic === Infinity ? -3 : -120;
+        return {
+            a,
+            ae,
+            b,
+            be,
+            d,
+            de,
+            r: unsafe ? NEVER : Number.isNaN(r) ? -Infinity : r,
+            taylor: unsafe ? taylor : NEVER,
+            unsafe,
+        };
     }
 
     // Exact orbit values aren't kept (they would be huge); the few that are needed again get recomputed.
